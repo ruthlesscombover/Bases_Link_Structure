@@ -3,18 +3,35 @@
 	display: flex;
 	flex-direction: column;
 	flex: 1 1 auto;
+	min-width: 0;
 	min-height: 0;
 	height: 100%;
 	overflow: hidden;
 }
 
+/* Obsidian's Bases core primes `--bases-view-padding: 0 0 60px` on the leaf to
+   reserve room for the native table's footer row, and asks `.bases-view` for a
+   stable scrollbar gutter. Our tree has its own scroller, so both only left dead
+   space (~60px bottom, a scrollbar strip on the right). The core rules are more
+   specific than a plain `.bases-structure-*` class, hence the compound selectors. */
+.workspace-leaf-content[data-type="bases"] .bases-view.bases-structure-host {
+	--bases-view-padding: 0;
+}
+
+.bases-view.bases-structure-host {
+	scrollbar-gutter: auto;
+}
+
+/* No outer padding: rows and the sticky header must reach the pane edges.
+   The 8px inset that used to come from here now lives on the toolbar and on the
+   tree cell (via --bases-structure-tree-inset), so row separators span edge to edge. */
 .bases-structure-container {
 	display: flex;
 	flex-direction: column;
 	flex: 1;
 	min-height: 0;
 	overflow: hidden;
-	padding: 8px 12px;
+	padding: 0;
 	box-sizing: border-box;
 }
 
@@ -25,7 +42,7 @@
 	gap: 8px;
 	flex: 0 0 auto;
 	margin-bottom: 10px;
-	padding-bottom: 8px;
+	padding: 8px;
 	border-bottom: 1px solid var(--background-modifier-border);
 }
 
@@ -33,9 +50,15 @@
 	flex: 1 1 auto;
 	min-height: 0;
 	overflow: auto;
+	/* Belt and braces with `.bases-view.bases-structure-host`: never reserve a
+	   scrollbar strip when nothing overflows, it reads as dead space on the right. */
+	scrollbar-gutter: auto;
 	-webkit-overflow-scrolling: touch;
 	--bases-structure-tree-line: color-mix(in srgb, var(--text-muted) 78%, var(--text-normal));
 	--bases-structure-indent: 22px;
+	/* Inset of tree content from the pane edge. Kept off the row box so separators
+	   and hover highlights stay edge to edge; tree-line math adds it back below. */
+	--bases-structure-tree-inset: 8px;
 	--bases-structure-spine-left: 17px;
 	--bases-structure-spine-width: 2px;
 	--bases-structure-row-height: 30px;
@@ -47,12 +70,15 @@
 	user-select: none;
 }
 
+/* Match the container edges: no inline padding, so the toolbar sits flush with the
+   sticky tree column (Bases' own header reserve lives on .bases-view). */
 .bases-structure-toolbar-left {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px;
 	flex: 0 0 auto;
+	padding-left: 0;
 }
 
 .bases-structure-search-wrap {
@@ -156,6 +182,8 @@
 	left: 0;
 	z-index: 7;
 	background: var(--background-primary);
+	/* Same left inset as the data rows so header and tree labels line up. */
+	padding-left: calc(8px + var(--bases-structure-tree-inset, 8px));
 }
 
 .bases-structure-header-cell.is-dragging-header {
@@ -237,7 +265,8 @@
 	position: absolute;
 	z-index: 2;
 	left: calc(
-		var(--bases-structure-parent-depth, 0) * var(--bases-structure-indent) +
+		var(--bases-structure-tree-inset, 8px) +
+			var(--bases-structure-parent-depth, 0) * var(--bases-structure-indent) +
 			var(--bases-structure-spine-left) + var(--bases-structure-spine-width) / 2 - 3px
 	);
 	width: 6px;
@@ -283,6 +312,8 @@
 	transition: background-color 120ms ease;
 }
 
+/* Tree cell keeps the row edge to edge (no outer padding) and applies its left
+   inset via padding-left, so the depth indent starts where it always did. */
 .bases-structure-tree-cell {
 	position: sticky;
 	left: 0;
@@ -294,8 +325,10 @@
 	padding: 0 8px 0 0;
 	box-sizing: border-box;
 	background: var(--background-primary);
-	/* Depth indent inside the first column only. */
-	padding-left: calc(var(--bases-structure-depth, 0) * var(--bases-structure-indent));
+	/* Depth indent inside the first column only, plus the tree inset. */
+	padding-left: calc(
+		var(--bases-structure-tree-inset, 8px) + var(--bases-structure-depth, 0) * var(--bases-structure-indent)
+	);
 }
 
 .bases-structure-row:hover .bases-structure-tree-cell {
@@ -340,7 +373,8 @@
 			var(--bases-structure-spine-width)
 	);
 	left: calc(
-		(var(--bases-structure-depth, 1) - 1) * var(--bases-structure-indent) +
+		var(--bases-structure-tree-inset, 8px) +
+			(var(--bases-structure-depth, 1) - 1) * var(--bases-structure-indent) +
 			var(--bases-structure-spine-left) + var(--bases-structure-spine-width)
 	);
 	width: var(--bases-structure-arm);
@@ -507,5 +541,5 @@
 
 .bases-structure-empty {
 	color: var(--text-muted);
-	padding: 8px 0;
+	padding: 8px;
 }
