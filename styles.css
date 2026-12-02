@@ -714,6 +714,18 @@
 	line-height: var(--bases-structure-card-height);
 }
 
+/* Fill modes ("Card width" option): every card has the same width and the deepest
+   row's card ends at the column edge; shallower cards keep one indent of right
+   margin per level. */
+.bases-structure-tree:not([data-card-width="fixed"]) .bases-structure-card {
+	flex: 1 1 auto;
+	width: auto;
+	min-width: 80px;
+	margin-right: calc(
+		(var(--bases-structure-max-depth, 0) - var(--bases-structure-depth, 0)) * var(--bases-structure-indent)
+	);
+}
+
 /* Count sits at the card's right edge. */
 .bases-structure-counter {
 	min-width: 20px;

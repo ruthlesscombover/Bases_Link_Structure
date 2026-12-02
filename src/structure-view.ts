@@ -52,6 +52,9 @@ interface TreeNode {
 	branchKey: string;
 }
 
+/** How tree cards are sized: fixed width, or filling the column down to the deepest row. */
+type CardWidthMode = "fixed" | "visible" | "tree";
+
 interface VisibleRowRef {
 	branchKey: string;
 	filePath: string;
@@ -920,6 +923,7 @@ export class StructureView extends BasesView {
 			this.renderNode(treeMount, root, true, false, activePath, loc);
 		}
 		this.lastPaintedActiveFilePath = activePath;
+		this.applyCardWidth(treeMount, tree);
 		if (this.inlineEdit && !this.inlineEditInput && Date.now() > this.inlineEdit.expiresAt) {
 			this.inlineEdit = null;
 		}
@@ -1523,6 +1527,33 @@ export class StructureView extends BasesView {
 		const color = value.toString().trim();
 		if (color.length === 0 || !CSS.supports("color", color)) return null;
 		return color;
+	}
+
+	private getCardWidthModeFromConfig(): CardWidthMode {
+		const raw = this.config?.get("cardWidth");
+		return raw === "fixed" || raw === "tree" ? raw : "visible";
+	}
+
+	/**
+	 * Cards share one width; in the fill modes the deepest row's card ends at the
+	 * column edge and shallower cards keep a right margin of one indent per level
+	 * (CSS uses --bases-structure-max-depth against each row's depth).
+	 */
+	private applyCardWidth(treeMount: HTMLElement, tree: TreeNode[]): void {
+		const mode = this.getCardWidthModeFromConfig();
+		treeMount.setAttr("data-card-width", mode);
+		let maxDepth = 0;
+		if (mode === "visible") {
+			for (const row of this.visibleRowOrder) maxDepth = Math.max(maxDepth, row.depth);
+		} else if (mode === "tree") {
+			const stack = [...tree];
+			while (stack.length > 0) {
+				const node = stack.pop()!;
+				maxDepth = Math.max(maxDepth, node.depth);
+				stack.push(...node.children);
+			}
+		}
+		treeMount.style.setProperty("--bases-structure-max-depth", String(maxDepth));
 	}
 
 	private getNextPropertyFromConfig(): string {
@@ -2754,6 +2785,17 @@ export class StructureView extends BasesView {
 				type: "property",
 				default: "",
 				placeholder: t(loc, "viewOptionHandleColorPlaceholder"),
+			},
+			{
+				key: "cardWidth",
+				displayName: t(loc, "viewOptionCardWidth"),
+				type: "dropdown",
+				default: "visible",
+				options: {
+					visible: t(loc, "cardWidthVisible"),
+					tree: t(loc, "cardWidthTree"),
+					fixed: t(loc, "cardWidthFixed"),
+				},
 			},
 			{
 				key: "labelEditProperty",
