@@ -2082,14 +2082,16 @@ export class StructureView extends BasesView {
 		const handleColor = this.getHandleColor(node.entry);
 		if (handleColor) handle.style.setProperty("--bases-structure-handle-color", handleColor);
 
-		const titleEl = treeInner.createDiv({ cls: "bases-structure-title" });
+		// Label, add buttons and child count share one card element.
+		const cardEl = treeInner.createDiv({ cls: "bases-structure-card" });
+		const titleEl = cardEl.createDiv({ cls: "bases-structure-title" });
 		if (this.inlineEdit?.branchKey === node.branchKey) {
 			this.mountInlineEditor(titleEl, rowEl, node);
 		} else {
 			this.renderTitleLink(titleEl, node);
 		}
 
-		const actions = treeInner.createDiv({ cls: "bases-structure-row-actions" });
+		const actions = cardEl.createDiv({ cls: "bases-structure-row-actions" });
 		for (const [kind, icon, labelKey] of [
 			["sibling", "plus", "rowAddSibling"],
 			["child", "corner-down-right", "rowAddChild"],
@@ -2101,7 +2103,7 @@ export class StructureView extends BasesView {
 			setIcon(btn, icon);
 		}
 
-		treeInner.createDiv({
+		cardEl.createDiv({
 			cls: "bases-structure-counter",
 			text: `${node.descendantCount}`,
 		});

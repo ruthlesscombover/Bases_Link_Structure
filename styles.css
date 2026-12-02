@@ -431,6 +431,16 @@
 	height: 16px;
 }
 
+/* Wraps label, add buttons and count; without card styling it lays out as one row. */
+.bases-structure-card {
+	display: flex;
+	flex: 1 1 auto;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	height: 100%;
+}
+
 .bases-structure-title {
 	flex: 1 1 auto;
 	min-width: 0;
@@ -662,3 +672,107 @@
 .bases-structure-row:not([data-has-children="true"]) .bases-structure-tree-cell:not(.is-root)::before {
 	width: calc(var(--bases-structure-arm) + 16px + 6px);
 }
+
+/* ==== TRIAL: card-style rows (bar flush with card, circled toggles,
+   count and add buttons inside the card) ====
+   Delete from here to the END TRIAL marker to revert. */
+.bases-structure-tree-inner {
+	--bases-structure-card-height: 24px;
+	/* Same width for every card, so deeper rows stick out further right; shrinks
+	   (with an ellipsis) when the tree column is too narrow. */
+	--bases-structure-card-width: 180px;
+}
+
+.bases-structure-drag-handle {
+	width: 8px;
+	height: var(--bases-structure-card-height);
+	margin-right: -6px; /* cancel the row gap so the bar touches the card */
+	border-radius: 4px 0 0 4px;
+}
+
+.bases-structure-drag-handle:hover {
+	transform: none;
+	box-shadow: none;
+	filter: brightness(1.25);
+}
+
+.bases-structure-card {
+	position: relative;
+	flex: 0 1 var(--bases-structure-card-width);
+	width: var(--bases-structure-card-width);
+	height: var(--bases-structure-card-height);
+	gap: 4px;
+	padding: 0 3px 0 8px;
+	box-sizing: border-box;
+	border-radius: 0 4px 4px 0;
+	background: var(--background-secondary);
+	box-shadow: 0 0 0 1px var(--background-modifier-border);
+}
+
+.bases-structure-title {
+	height: var(--bases-structure-card-height);
+	line-height: var(--bases-structure-card-height);
+}
+
+/* Count sits at the card's right edge. */
+.bases-structure-counter {
+	min-width: 20px;
+	padding: 1px 6px;
+	font-size: 11px;
+	line-height: 16px;
+	text-align: center;
+	background: var(--background-modifier-hover);
+}
+
+/* Add buttons overlay the card's right end: add child over the count, add peer to
+   its left. The count is hidden while they show. */
+.bases-structure-row-actions {
+	position: absolute;
+	right: 2px;
+	top: 50%;
+	transform: translateY(-50%);
+	z-index: 3;
+	gap: 0;
+	border-radius: 4px;
+	background: var(--background-secondary);
+}
+
+.bases-structure-row:hover .bases-structure-card .bases-structure-counter,
+.bases-structure-row.is-selected .bases-structure-card .bases-structure-counter {
+	visibility: hidden;
+}
+
+.bases-structure-toggle {
+	box-sizing: border-box;
+	width: 16px;
+	height: 16px;
+	padding: 0;
+	border-radius: 50%;
+	border: 1.5px solid var(--icon-color, var(--text-muted));
+	background: var(--background-primary);
+}
+
+.bases-structure-toggle svg {
+	width: 10px;
+	height: 10px;
+}
+
+/* While renaming, the input fills the card's label area. */
+.bases-structure-card:has(.is-editing) {
+	box-shadow: 0 0 0 1px var(--background-modifier-border-focus);
+}
+
+.bases-structure-title.is-editing {
+	display: flex;
+	align-items: center;
+}
+
+.bases-structure-title.is-editing .bases-structure-inline-edit {
+	height: 100%;
+	padding: 0;
+	border: none;
+	border-radius: 0;
+	background: transparent;
+	box-shadow: none;
+}
+/* ==== END TRIAL ==== */
