@@ -954,12 +954,21 @@ export class StructureView extends BasesView {
 	private applyGridColumnTemplate(): void {
 		const scroll = this.treeScrollEl;
 		if (!scroll) return;
-		const cols = this.columnModel.order.map((id) => {
-			const w = this.columnWidths.get(id) ?? resolveColumnWidth(this.app, id, {});
-			return `${w}px`;
-		});
+		const widths = this.columnModel.order.map(
+			(id) => this.columnWidths.get(id) ?? resolveColumnWidth(this.app, id, {}),
+		);
+		// Columns keep their set widths; the last one also stretches to fill the pane,
+		// except while it is being resized, so it follows the cursor at its real width.
+		// Rows and header are at least the sum of the widths, so wider tables scroll.
+		const lastId = this.columnModel.order[widths.length - 1];
+		const fillLast = this.columnResizeState?.propertyId !== lastId;
+		const cols = widths.map((w, i) =>
+			i === widths.length - 1 && fillLast ? `minmax(${w}px, 1fr)` : `${w}px`,
+		);
 		const template = cols.length > 0 ? cols.join(" ") : "minmax(220px, 1fr)";
 		scroll.style.setProperty("--bases-structure-grid-cols", template);
+		const total = widths.reduce((sum, w) => sum + w, 0);
+		scroll.style.setProperty("--bases-structure-grid-min-width", `${total}px`);
 		scroll.toggleClass("has-property-columns", this.columnModel.tablePropertyIds.length > 0);
 	}
 
@@ -1002,7 +1011,7 @@ export class StructureView extends BasesView {
 			resizer.addEventListener("mousedown", (evt) => {
 				evt.preventDefault();
 				evt.stopPropagation();
-				this.beginColumnResize(propId, evt.clientX);
+				this.beginColumnResize(propId, evt.clientX, cell.getBoundingClientRect().width, resizer);
 			});
 			if (!pinnedTree) {
 				this.bindHeaderColumnDrag(cell, propId);
@@ -1010,11 +1019,23 @@ export class StructureView extends BasesView {
 		});
 	}
 
-	private beginColumnResize(propertyId: BasesPropertyId, startX: number): void {
-		const startWidth =
-			this.columnWidths.get(propertyId) ?? resolveColumnWidth(this.app, propertyId, {});
+	/** Starts from the displayed width, so a stretched last column resizes from where it is. */
+	private beginColumnResize(
+		propertyId: BasesPropertyId,
+		startX: number,
+		displayedWidth: number,
+		handle: HTMLElement,
+	): void {
+		const startWidth = Math.round(displayedWidth) ||
+			(this.columnWidths.get(propertyId) ?? resolveColumnWidth(this.app, propertyId, {}));
 		this.columnResizeState = { propertyId, startX, startWidth };
+		const order = this.columnModel.order;
+		const isLast = order[order.length - 1] === propertyId;
 		this.treeScrollEl?.addClass("is-resizing-columns");
+		// Resize cursor everywhere for the whole drag (not the header's grab hand), and
+		// highlight only the handle being dragged.
+		document.body.addClass("bases-structure-col-resizing");
+		handle.addClass("is-active");
 
 		const onMove = (evt: MouseEvent) => {
 			if (!this.columnResizeState) return;
@@ -1022,6 +1043,10 @@ export class StructureView extends BasesView {
 			const next = Math.max(40, this.columnResizeState.startWidth + delta);
 			this.columnWidths.set(this.columnResizeState.propertyId, next);
 			this.applyGridColumnTemplate();
+			// Widening the last column past the pane edge: keep its edge (the handle) at
+			// the pane edge and slide the content left, like shrinking already does.
+			const scroll = this.treeScrollEl;
+			if (scroll && isLast) scroll.scrollLeft = scroll.scrollWidth - scroll.clientWidth;
 		};
 		const onUp = () => {
 			window.removeEventListener("mousemove", onMove);
@@ -1029,6 +1054,10 @@ export class StructureView extends BasesView {
 			const state = this.columnResizeState;
 			this.columnResizeState = null;
 			this.treeScrollEl?.removeClass("is-resizing-columns");
+			document.body.removeClass("bases-structure-col-resizing");
+			handle.removeClass("is-active");
+			// Back to filling any spare space.
+			if (isLast) this.applyGridColumnTemplate();
 			if (state) {
 				const width = this.columnWidths.get(state.propertyId) ?? state.startWidth;
 				this.persistColumnSize(state.propertyId, width);

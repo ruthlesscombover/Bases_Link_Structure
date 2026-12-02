@@ -159,6 +159,8 @@
 	box-sizing: border-box;
 	background: var(--background-primary);
 	border-bottom: 1px solid var(--background-modifier-border);
+	/* Never narrower than the column widths: wider tables scroll sideways. */
+	min-width: var(--bases-structure-grid-min-width, 0);
 	font-size: var(--font-ui-smaller);
 	font-weight: var(--font-medium);
 	color: var(--text-muted);
@@ -243,8 +245,22 @@
 	cursor: col-resize;
 }
 
-.bases-structure-header-resizer:hover,
-.bases-structure-tree-scroll.is-resizing-columns .bases-structure-header-resizer {
+/* The last column reaches the pane edge, where Obsidian's pane splitter sits on top;
+   keep its handle just inside so it stays grabbable. */
+.bases-structure-header-cell:last-child .bases-structure-header-resizer {
+	right: 6px;
+}
+
+/* While resizing a column: resize cursor everywhere (the pointer leaves the handle),
+   no text selection, and only the dragged handle highlighted. */
+body.bases-structure-col-resizing,
+body.bases-structure-col-resizing * {
+	cursor: col-resize !important;
+	user-select: none;
+}
+
+body:not(.bases-structure-col-resizing) .bases-structure-header-resizer:hover,
+.bases-structure-header-resizer.is-active {
 	background: color-mix(in srgb, var(--interactive-accent) 55%, transparent);
 }
 
@@ -316,6 +332,7 @@
 	min-height: var(--bases-structure-row-height);
 	max-height: var(--bases-structure-row-height);
 	width: 100%;
+	min-width: var(--bases-structure-grid-min-width, 0);
 	box-sizing: border-box;
 	border-radius: 0;
 	padding: 0;
