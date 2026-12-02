@@ -574,7 +574,10 @@ export class StructureView extends BasesView {
 		const loc = getPluginLocale();
 		this.refreshToolbarI18n(loc);
 		this.filterQuery = this.searchInputEl?.value ?? "";
-		this.columnModel = splitVisibleProperties(this.getVisiblePropertyIds());
+		this.columnModel = splitVisibleProperties(
+			this.getVisiblePropertyIds(),
+			this.getTreePropertyFromConfig(),
+		);
 		this.syncColumnWidthsFromConfig();
 		this.applyGridColumnTemplate();
 
@@ -658,13 +661,16 @@ export class StructureView extends BasesView {
 			return;
 		}
 
+		/** Tree column chosen via the "Tree label" view option stays first and is not reorderable. */
+		const treePinned = this.getTreePropertyFromConfig() !== null;
 		order.forEach((propId, index) => {
 			const isTree = index === 0;
+			const pinnedTree = isTree && treePinned;
 			const cell = header.createDiv({
 				cls: "bases-structure-header-cell" + (isTree ? " is-tree" : ""),
 				attr: {
 					"data-property-id": propId,
-					draggable: "true",
+					draggable: pinnedTree ? "false" : "true",
 				},
 			});
 			const labelWrap = cell.createDiv({ cls: "bases-structure-header-label-wrap" });
@@ -681,7 +687,9 @@ export class StructureView extends BasesView {
 				evt.stopPropagation();
 				this.beginColumnResize(propId, evt.clientX);
 			});
-			this.bindHeaderColumnDrag(cell, propId);
+			if (!pinnedTree) {
+				this.bindHeaderColumnDrag(cell, propId);
+			}
 		});
 	}
 
@@ -767,13 +775,21 @@ export class StructureView extends BasesView {
 			const fromId = (this.headerDragPropertyId ?? fromData) as BasesPropertyId;
 			this.headerDragPropertyId = null;
 			if (!fromId || fromId === propertyId) return;
-			if (!this.columnModel.order.includes(fromId)) return;
-			const order = [...this.columnModel.order];
+			const treeOverride = this.getTreePropertyFromConfig();
+			// With a pinned tree property, only the table columns are reorderable.
+			const order = treeOverride
+				? [...this.columnModel.tablePropertyIds]
+				: [...this.columnModel.order];
+			if (!order.includes(fromId)) return;
 			const fromIdx = order.indexOf(fromId);
 			const toIdx = order.indexOf(propertyId);
 			if (fromIdx < 0 || toIdx < 0) return;
 			order.splice(fromIdx, 1);
 			order.splice(toIdx, 0, fromId);
+			if (treeOverride && this.getVisiblePropertyIds().includes(treeOverride)) {
+				// Keep the tree property in the Bases order so it stays visible elsewhere.
+				order.unshift(treeOverride);
+			}
 			this.persistPropertyOrder(order);
 			this.render();
 		});
@@ -1173,6 +1189,15 @@ export class StructureView extends BasesView {
 			return allEntries;
 		}
 		return this.data?.data ?? [];
+	}
+
+	/** Property chosen for the tree label via view options; null = use first column. */
+	private getTreePropertyFromConfig(): BasesPropertyId | null {
+		const raw = this.config?.get("treeProperty");
+		if (typeof raw === "string" && raw.trim().length > 0) {
+			return raw.trim() as BasesPropertyId;
+		}
+		return null;
 	}
 
 	private getRelationPropertyFromConfig(): string {
@@ -1892,6 +1917,13 @@ export class StructureView extends BasesView {
 				type: "text",
 				default: DEFAULT_RELATION_PROPERTY,
 				placeholder: t(loc, "viewOptionRelationPlaceholder"),
+			},
+			{
+				key: "treeProperty",
+				displayName: t(loc, "viewOptionTreeProperty"),
+				type: "property",
+				default: "",
+				placeholder: t(loc, "viewOptionTreePropertyPlaceholder"),
 			},
 			{
 				key: "subNoteTemplate",

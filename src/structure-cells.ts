@@ -22,7 +22,23 @@ export interface StructureColumnModel {
 	order: BasesPropertyId[];
 }
 
-export function splitVisibleProperties(order: BasesPropertyId[]): StructureColumnModel {
+/**
+ * Split Bases column order into the tree column and table columns.
+ * When `treeOverride` is set (view option), that property drives the tree column
+ * and is removed from the table columns; otherwise the first column is used.
+ */
+export function splitVisibleProperties(
+	order: BasesPropertyId[],
+	treeOverride: BasesPropertyId | null = null,
+): StructureColumnModel {
+	if (treeOverride) {
+		const tablePropertyIds = order.filter((id) => id !== treeOverride);
+		return {
+			treePropertyId: treeOverride,
+			tablePropertyIds,
+			order: [treeOverride, ...tablePropertyIds],
+		};
+	}
 	if (order.length === 0) {
 		return { treePropertyId: null, tablePropertyIds: [], order: [] };
 	}
@@ -47,7 +63,7 @@ export function parseBasesPropertyKey(propertyId: BasesPropertyId): {
 	}
 }
 
-/** Label for the tree column (first Bases property). Does not substitute basename for other properties. */
+/** Label for the tree column (tree property option, else first Bases property). Does not substitute basename for other properties. */
 export function formatTreeLabel(entry: BasesEntry, treePropertyId: BasesPropertyId | null): string {
 	if (!treePropertyId) {
 		return entry.file.basename;

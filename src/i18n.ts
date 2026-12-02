@@ -45,6 +45,8 @@ const messages = {
 			'Could not save relation for "{name}": {detail}',
 		viewOptionRelationProperty: "Relation property",
 		viewOptionRelationPlaceholder: "up",
+		viewOptionTreeProperty: "Tree label",
+		viewOptionTreePropertyPlaceholder: "First column",
 		viewOptionSubNoteTemplate: "Sub-note template",
 		viewOptionSubNotePlaceholder: "Template from Templater folder",
 		tplNotInstalled:
@@ -93,6 +95,8 @@ const messages = {
 			'Не удалось сохранить связь для «{name}»: {detail}',
 		viewOptionRelationProperty: "Свойство связи",
 		viewOptionRelationPlaceholder: "up",
+		viewOptionTreeProperty: "Подпись дерева",
+		viewOptionTreePropertyPlaceholder: "Первый столбец",
 		viewOptionSubNoteTemplate: "Шаблон подзаметки",
 		viewOptionSubNotePlaceholder: "Шаблон из папки Templater",
 		tplNotInstalled:
