@@ -58,7 +58,7 @@
 	--bases-structure-indent: 22px;
 	/* Inset of tree content from the pane edge. Kept off the row box so separators
 	   and hover highlights stay edge to edge; tree-line math adds it back below. */
-	--bases-structure-tree-inset: 8px;
+	--bases-structure-tree-inset: 18px;
 	--bases-structure-spine-left: 17px;
 	--bases-structure-spine-width: 2px;
 	--bases-structure-row-height: 30px;
@@ -618,4 +618,55 @@
 	height: calc(var(--bases-structure-row-height) - 6px);
 	padding: 0 4px;
 	font: inherit;
+}
+
+/* Drag handle: the only way to start a move. Floats over the indent left of the
+   toggle (no layout space), shown on hover/selection; its background hides the
+   short connector segment beneath it. */
+.bases-structure-drag-handle {
+	position: absolute;
+	left: -18px;
+	top: 50%;
+	z-index: 4;
+	display: none;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 22px;
+	transform: translateY(-50%);
+	border-radius: var(--radius-s, 4px);
+	color: var(--text-faint);
+	background: var(--background-primary);
+	cursor: grab;
+}
+
+.bases-structure-drag-handle svg {
+	width: 14px;
+	height: 14px;
+}
+
+.bases-structure-drag-handle:hover {
+	color: var(--text-normal);
+}
+
+.bases-structure-drag-handle:active {
+	cursor: grabbing;
+}
+
+.bases-structure-row:hover .bases-structure-drag-handle,
+.bases-structure-row.is-selected .bases-structure-drag-handle {
+	display: flex;
+}
+
+.bases-structure-row:hover .bases-structure-drag-handle {
+	background: linear-gradient(var(--background-modifier-hover), var(--background-modifier-hover)),
+		var(--background-primary);
+}
+
+.bases-structure-row.is-selected .bases-structure-drag-handle {
+	background: color-mix(in srgb, var(--interactive-accent) 22%, var(--background-primary));
+}
+
+.bases-structure-row.is-active-file .bases-structure-drag-handle {
+	background: color-mix(in srgb, var(--interactive-accent) 42%, var(--background-primary));
 }

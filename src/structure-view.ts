@@ -121,6 +121,19 @@ export class StructureView extends BasesView {
 		expiresAt: number;
 	} | null = null;
 	private inlineEditInput: HTMLInputElement | null = null;
+	/** Row keyboard actions and commands target: the last row clicked or reached by drag-select. */
+	private cursorBranchKey: string | null = null;
+	/** Click-drag range selection in progress (never edits structure). */
+	private selectGesture: {
+		startKey: string;
+		currentKey: string;
+		startX: number;
+		lastX: number;
+		lastY: number;
+		moved: boolean;
+	} | null = null;
+	/** Set after a drag-select so the click that ends it does not reset the selection. */
+	private suppressNextClick = false;
 	private isCtrlPressed = false;
 	/** Local tree filter (does not use Bases query — keeps full entry set). */
 	private filterQuery = "";
@@ -211,7 +224,13 @@ export class StructureView extends BasesView {
 
 		this.registerDomEvent(this.containerEl, "click", (evt: MouseEvent) => {
 			const target = evt.target as HTMLElement;
-			if (target.closest(".bases-structure-inline-edit")) return;
+			if (this.suppressNextClick) {
+				this.suppressNextClick = false;
+				evt.preventDefault();
+				evt.stopPropagation();
+				return;
+			}
+			if (target.closest(".bases-structure-inline-edit, .bases-structure-drag-handle")) return;
 			const addBtn = target.closest(".bases-structure-row-action");
 			if (addBtn) {
 				evt.preventDefault();
@@ -249,12 +268,29 @@ export class StructureView extends BasesView {
 			if (evt.shiftKey) {
 				evt.preventDefault();
 				this.applyShiftRangeSelection(branchKey);
+				this.cursorBranchKey = branchKey;
+				this.render();
+				return;
+			}
+
+			if (evt.ctrlKey || evt.metaKey) {
+				// Ctrl/Cmd+click adds or removes one row.
+				evt.preventDefault();
+				if (this.selectedBranchKeys.has(branchKey)) {
+					this.selectedBranchKeys.delete(branchKey);
+				} else {
+					this.selectedBranchKeys.add(branchKey);
+				}
+				this.selectionAnchorBranchKey = branchKey;
+				this.cursorBranchKey = branchKey;
+				this.containerEl.focus({ preventScroll: true });
 				this.render();
 				return;
 			}
 
 			// Plain click selects just this row (target for Enter/Tab/Alt+arrows and commands).
 			this.selectionAnchorBranchKey = branchKey;
+			this.cursorBranchKey = branchKey;
 			this.selectedBranchKeys = new Set([branchKey]);
 			this.containerEl.focus({ preventScroll: true });
 
@@ -367,6 +403,7 @@ export class StructureView extends BasesView {
 				evt.stopPropagation();
 				this.selectedBranchKeys.clear();
 				this.selectionAnchorBranchKey = null;
+				this.cursorBranchKey = null;
 				this.render();
 				return;
 			}
@@ -384,6 +421,7 @@ export class StructureView extends BasesView {
 		});
 
 		this.registerTreeKeyScope();
+		this.registerDragSelect();
 		this.registerDelegatedTreeDragDrop();
 	}
 
@@ -395,8 +433,9 @@ export class StructureView extends BasesView {
 			if (target.closest(".bases-structure-header")) {
 				return;
 			}
-			if (target.closest(".bases-structure-cell")) {
-				evt.preventDefault();
+			// Structural moves start only from the drag handle; elsewhere click-drag selects.
+			if (!target.closest(".bases-structure-drag-handle")) {
+				if (target.closest(".bases-structure-tree-scroll")) evt.preventDefault();
 				return;
 			}
 			const rowEl = target.closest(".bases-structure-row");
@@ -417,9 +456,13 @@ export class StructureView extends BasesView {
 				.filter((r) => this.selectedBranchKeys.has(r.branchKey))
 				.map((r) => ({ filePath: r.filePath, parentPath: r.parentPath }));
 			if (!fromSelection) {
-				this.selectedBranchKeys.clear();
+				// Dragging an unselected row's handle moves (and selects) just that row.
+				this.selectedBranchKeys = new Set([branchKey]);
+				this.selectionAnchorBranchKey = branchKey;
+				this.patchSelectionClasses();
 				sources = [{ filePath, parentPath }];
 			}
+			this.cursorBranchKey = branchKey;
 			sources = this.dedupeDragSources(sources);
 			if (sources.length === 0) {
 				sources = [{ filePath, parentPath }];
@@ -431,6 +474,8 @@ export class StructureView extends BasesView {
 			this.isCtrlPressed = evt.ctrlKey;
 			evt.dataTransfer.effectAllowed = "copyMove";
 			this.setNoteDragPlainText(evt.dataTransfer, sources);
+			const rowRect = row.getBoundingClientRect();
+			evt.dataTransfer.setDragImage(row, evt.clientX - rowRect.left, evt.clientY - rowRect.top);
 			row.addClass("is-dragging");
 			this.dragSourceRowEl = row;
 		});
@@ -535,9 +580,14 @@ export class StructureView extends BasesView {
 	}
 
 	/** Pixels to add to `scrollTop` this frame (negative = up), or 0 if pointer outside edge bands. */
+	/** HTML5 move drag or click-drag selection in progress (both auto-scroll the tree). */
+	private isPointerGestureActive(): boolean {
+		return this.dragState !== null || this.selectGesture !== null;
+	}
+
 	private computeDragScrollStepPx(): number {
 		const el = this.treeScrollEl;
-		if (!el || !this.dragState) return 0;
+		if (!el || !this.isPointerGestureActive()) return 0;
 		const rect = el.getBoundingClientRect();
 		const zone = 48;
 		const y = this.lastDragPointerClientY;
@@ -554,7 +604,7 @@ export class StructureView extends BasesView {
 
 	private wouldDragScrollChangeScrollTop(): boolean {
 		const el = this.treeScrollEl;
-		if (!el || !this.dragState) return false;
+		if (!el || !this.isPointerGestureActive()) return false;
 		const delta = this.computeDragScrollStepPx();
 		if (delta === 0) return false;
 		const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -567,7 +617,7 @@ export class StructureView extends BasesView {
 		if (!this.wouldDragScrollChangeScrollTop()) return;
 		const step = (): void => {
 			this.dragAutoScrollRafId = undefined;
-			if (!this.dragState || !this.treeScrollEl) return;
+			if (!this.isPointerGestureActive() || !this.treeScrollEl) return;
 			const el = this.treeScrollEl;
 			const delta = this.computeDragScrollStepPx();
 			if (delta === 0) return;
@@ -575,11 +625,110 @@ export class StructureView extends BasesView {
 			const prevTop = el.scrollTop;
 			el.scrollTop = Math.max(0, Math.min(maxScroll, el.scrollTop + delta));
 			if (el.scrollTop === prevTop) return;
-			if (this.dragState && this.wouldDragScrollChangeScrollTop()) {
+			// Rows moved under a stationary pointer: extend the selection to the new row.
+			if (this.selectGesture) this.updateDragSelect();
+			if (this.isPointerGestureActive() && this.wouldDragScrollChangeScrollTop()) {
 				this.dragAutoScrollRafId = window.requestAnimationFrame(step);
 			}
 		};
 		this.dragAutoScrollRafId = window.requestAnimationFrame(step);
+	}
+
+	/**
+	 * Click-drag over rows selects a range (like Bases tables). Starts on a plain left
+	 * mousedown on a row outside controls; a mousedown on empty tree space clears the
+	 * selection. Moves are only possible from the drag handle.
+	 */
+	private registerDragSelect(): void {
+		const excluded =
+			".bases-structure-cell, .bases-structure-inline-edit, .bases-structure-row-action, " +
+			".bases-structure-toggle, .bases-structure-drag-handle, .bases-structure-spine, " +
+			".bases-structure-header, .bases-structure-toolbar";
+		this.registerDomEvent(this.containerEl, "mousedown", (evt: MouseEvent) => {
+			this.suppressNextClick = false;
+			if (evt.button !== 0 || evt.shiftKey || evt.ctrlKey || evt.metaKey || evt.altKey) return;
+			const target = evt.target as HTMLElement;
+			if (target.closest(excluded)) return;
+			const row = target.closest(".bases-structure-row");
+			const key = row?.getAttr("data-branch-key");
+			if (!key) {
+				if (target.closest(".bases-structure-tree-scroll") && this.selectedBranchKeys.size > 0) {
+					this.selectedBranchKeys.clear();
+					this.selectionAnchorBranchKey = null;
+					this.cursorBranchKey = null;
+					this.patchSelectionClasses();
+				}
+				return;
+			}
+			this.selectGesture = {
+				startKey: key,
+				currentKey: key,
+				startX: evt.clientX,
+				lastX: evt.clientX,
+				lastY: evt.clientY,
+				moved: false,
+			};
+		});
+		this.registerDomEvent(window, "mousemove", (evt: MouseEvent) => {
+			const gesture = this.selectGesture;
+			if (!gesture) return;
+			if ((evt.buttons & 1) === 0) {
+				this.endDragSelect();
+				return;
+			}
+			gesture.lastX = evt.clientX;
+			gesture.lastY = evt.clientY;
+			this.lastDragPointerClientY = evt.clientY;
+			this.updateDragSelect();
+			if (gesture.moved) this.ensureDragAutoScrollLoop();
+		});
+		this.registerDomEvent(window, "mouseup", () => this.endDragSelect());
+	}
+
+	/** Select the range from the gesture's start row to the row under the pointer. */
+	private updateDragSelect(): void {
+		const gesture = this.selectGesture;
+		if (!gesture) return;
+		const rowAt = (x: number) =>
+			document.elementFromPoint(x, gesture.lastY)?.closest(".bases-structure-row");
+		const row = rowAt(gesture.lastX) ?? rowAt(gesture.startX);
+		const key = row instanceof HTMLElement && this.containerEl.contains(row)
+			? row.getAttr("data-branch-key")
+			: null;
+		if (!key || key === gesture.currentKey) return;
+		const order = this.visibleRowOrder;
+		const i0 = order.findIndex((r) => r.branchKey === gesture.startKey);
+		const i1 = order.findIndex((r) => r.branchKey === key);
+		if (i0 < 0 || i1 < 0) return;
+		gesture.currentKey = key;
+		gesture.moved = true;
+		const lo = Math.min(i0, i1);
+		const hi = Math.max(i0, i1);
+		this.selectedBranchKeys = new Set(order.slice(lo, hi + 1).map((r) => r.branchKey));
+		this.selectionAnchorBranchKey = gesture.startKey;
+		this.cursorBranchKey = key;
+		this.patchSelectionClasses();
+	}
+
+	private endDragSelect(): void {
+		const gesture = this.selectGesture;
+		if (!gesture) return;
+		this.selectGesture = null;
+		this.stopDragAutoScroll();
+		if (gesture.moved) {
+			this.suppressNextClick = true;
+			// A click only follows when press and release share an element; don't eat a later one.
+			window.setTimeout(() => (this.suppressNextClick = false), 0);
+			this.containerEl.focus({ preventScroll: true });
+		}
+	}
+
+	/** Update `is-selected` on rendered rows without a full re-render. */
+	private patchSelectionClasses(): void {
+		this.treeMountEl?.querySelectorAll(".bases-structure-row").forEach((el) => {
+			const key = el.getAttribute("data-branch-key") ?? "";
+			el.classList.toggle("is-selected", this.selectedBranchKeys.has(key));
+		});
 	}
 
 	private stopDragAutoScroll(): void {
@@ -1632,14 +1781,11 @@ export class StructureView extends BasesView {
 	/** Alt+Up/Down on the selected (or last clicked) row. Returns true when handled. */
 	private handleKeyboardMove(delta: -1 | 1): boolean {
 		if (!this.nextProperty) return false;
-		const key =
-			this.selectedBranchKeys.size === 1
-				? [...this.selectedBranchKeys][0]
-				: this.selectionAnchorBranchKey;
-		const row = this.visibleRowOrder.find((r) => r.branchKey === key);
+		const row = this.getActionRow();
 		if (!row) return false;
 		this.selectedBranchKeys = new Set([row.branchKey]);
 		this.selectionAnchorBranchKey = row.branchKey;
+		this.cursorBranchKey = row.branchKey;
 		void this.moveWithinSiblings(row.filePath, row.parentPath, delta);
 		return true;
 	}
@@ -1871,7 +2017,6 @@ export class StructureView extends BasesView {
 			depth: node.depth,
 		});
 
-		rowEl.setAttr("draggable", "true");
 
 		const nextUnderMatched =
 			underMatchedParent || (filterActive && this.nodeNameMatchesFilter(node));
@@ -1893,6 +2038,12 @@ export class StructureView extends BasesView {
 		treeCell.style.setProperty("--bases-structure-depth", String(node.depth));
 
 		const treeInner = treeCell.createDiv({ cls: "bases-structure-tree-inner" });
+		// Only the handle starts a move; it floats over the indent left of the toggle.
+		const handle = treeInner.createDiv({
+			cls: "bases-structure-drag-handle",
+			attr: { draggable: "true", "aria-label": t(locale, "dragHandleAria") },
+		});
+		setIcon(handle, "grip-vertical");
 
 		const toggleWrap = treeInner.createDiv({ cls: "bases-structure-toggle-wrap" });
 		if (hasChildren) {
@@ -2001,6 +2152,7 @@ export class StructureView extends BasesView {
 			// Opening a note also selects its row, so keyboard actions and commands target
 			// the note just opened rather than a previously clicked row.
 			this.selectionAnchorBranchKey = node.branchKey;
+			this.cursorBranchKey = node.branchKey;
 			this.selectedBranchKeys = new Set([node.branchKey]);
 			this.render();
 			void this.app.workspace.openLinkText(node.filePath, "", evt.ctrlKey || evt.metaKey);
@@ -2037,7 +2189,6 @@ export class StructureView extends BasesView {
 		const edit = this.inlineEdit!;
 		const file = node.entry.file;
 		const target = this.getLabelEditTarget();
-		rowEl.setAttr("draggable", "false");
 		titleEl.addClass("is-editing");
 		const input = titleEl.createEl("input", {
 			cls: "bases-structure-inline-edit",
@@ -2132,6 +2283,9 @@ export class StructureView extends BasesView {
 		this.selectedBranchKeys = new Set([...this.selectedBranchKeys].map(remap));
 		if (this.selectionAnchorBranchKey) {
 			this.selectionAnchorBranchKey = remap(this.selectionAnchorBranchKey);
+		}
+		if (this.cursorBranchKey) {
+			this.cursorBranchKey = remap(this.cursorBranchKey);
 		}
 	}
 
@@ -2236,13 +2390,18 @@ export class StructureView extends BasesView {
 		return el.contains(this.containerEl);
 	}
 
-	/** The row keyboard actions apply to: the single selected row, else the last clicked one. */
+	/** The row keyboard actions apply to: the cursor row, else the single selected row. */
 	private getActionRow(): VisibleRowRef | null {
-		const key =
-			this.selectedBranchKeys.size === 1
-				? [...this.selectedBranchKeys][0]
-				: this.selectionAnchorBranchKey;
-		return this.visibleRowOrder.find((r) => r.branchKey === key) ?? null;
+		const keys = [
+			this.cursorBranchKey,
+			this.selectedBranchKeys.size === 1 ? [...this.selectedBranchKeys][0] : null,
+			this.selectionAnchorBranchKey,
+		];
+		for (const key of keys) {
+			const row = key ? this.visibleRowOrder.find((r) => r.branchKey === key) : undefined;
+			if (row) return row;
+		}
+		return null;
 	}
 
 	hasActionRow(): boolean {
@@ -2311,6 +2470,7 @@ export class StructureView extends BasesView {
 		const newKey = parentBranchKey ? `${parentBranchKey}>${newFile.path}` : newFile.path;
 		this.selectedBranchKeys = new Set([newKey]);
 		this.selectionAnchorBranchKey = newKey;
+		this.cursorBranchKey = newKey;
 		// Wait for Bases to report the new note before the inline editor can mount on its row.
 		this.startInlineEdit(newKey, 5000);
 	}
