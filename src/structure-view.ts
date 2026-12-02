@@ -181,19 +181,19 @@ export class StructureView extends BasesView {
 	}
 
 	onload(): void {
-		this.plugin.registerEvent(
+		this.registerEvent(
 			this.app.workspace.on("active-leaf-change", () => {
 				this.refreshActiveFileHighlightFromWorkspace();
 			}),
 		);
 		/** Same-leaf file switches do not always fire `active-leaf-change`; keep row highlight in sync. */
-		this.plugin.registerEvent(
+		this.registerEvent(
 			this.app.workspace.on("file-open", () => {
 				this.refreshActiveFileHighlightFromWorkspace();
 			}),
 		);
 
-		this.plugin.registerDomEvent(this.containerEl, "click", (evt: MouseEvent) => {
+		this.registerDomEvent(this.containerEl, "click", (evt: MouseEvent) => {
 			const target = evt.target as HTMLElement;
 			const spine = target.closest(".bases-structure-spine");
 			if (spine) {
@@ -236,7 +236,7 @@ export class StructureView extends BasesView {
 			this.render();
 		});
 
-		this.plugin.registerDomEvent(this.containerEl, "contextmenu", (evt: MouseEvent) => {
+		this.registerDomEvent(this.containerEl, "contextmenu", (evt: MouseEvent) => {
 			const row = (evt.target as HTMLElement).closest(
 				".bases-structure-row",
 			);
@@ -307,7 +307,7 @@ export class StructureView extends BasesView {
 			menu.showAtMouseEvent(evt);
 		});
 
-		this.plugin.registerDomEvent(this.containerEl, "keydown", (evt: KeyboardEvent) => {
+		this.registerDomEvent(this.containerEl, "keydown", (evt: KeyboardEvent) => {
 			if (evt.altKey && (evt.key === "ArrowUp" || evt.key === "ArrowDown")) {
 				const target = evt.target as HTMLElement;
 				if (target.closest(".bases-structure-cell, .bases-structure-search-wrap")) return;
@@ -335,7 +335,7 @@ export class StructureView extends BasesView {
 
 	/** One listener set for the whole tree; avoids per-row addEventListener on every render. */
 	private registerDelegatedTreeDragDrop(): void {
-		this.plugin.registerDomEvent(this.containerEl, "dragstart", (evt: DragEvent) => {
+		this.registerDomEvent(this.containerEl, "dragstart", (evt: DragEvent) => {
 			this.stopDragAutoScroll();
 			const target = evt.target as HTMLElement;
 			if (target.closest(".bases-structure-header")) {
@@ -381,7 +381,7 @@ export class StructureView extends BasesView {
 			this.dragSourceRowEl = row;
 		});
 
-		this.plugin.registerDomEvent(this.containerEl, "dragend", (evt: DragEvent) => {
+		this.registerDomEvent(this.containerEl, "dragend", (evt: DragEvent) => {
 			const rowEl =
 				(evt.target as HTMLElement).closest(".bases-structure-row") ??
 				this.dragSourceRowEl;
@@ -395,7 +395,7 @@ export class StructureView extends BasesView {
 			this.dragSourceRowEl = null;
 		});
 
-		this.plugin.registerDomEvent(this.containerEl, "dragover", (evt: DragEvent) => {
+		this.registerDomEvent(this.containerEl, "dragover", (evt: DragEvent) => {
 			if ((evt.target as HTMLElement).closest(".bases-structure-header")) {
 				return;
 			}
@@ -430,7 +430,7 @@ export class StructureView extends BasesView {
 			}
 		});
 
-		this.plugin.registerDomEvent(this.containerEl, "dragleave", (evt: DragEvent) => {
+		this.registerDomEvent(this.containerEl, "dragleave", (evt: DragEvent) => {
 			if (!this.dragState) return;
 			const rowEl = (evt.target as HTMLElement).closest(".bases-structure-row");
 			if (!(rowEl instanceof HTMLElement)) return;
@@ -443,7 +443,7 @@ export class StructureView extends BasesView {
 			}
 		});
 
-		this.plugin.registerDomEvent(this.containerEl, "drop", (evt: DragEvent) => {
+		this.registerDomEvent(this.containerEl, "drop", (evt: DragEvent) => {
 			if ((evt.target as HTMLElement).closest(".bases-structure-header")) {
 				return;
 			}
@@ -1091,7 +1091,7 @@ export class StructureView extends BasesView {
 		this.treeLayoutObserver = new ResizeObserver(() => {
 			this.scheduleTreeConnectorLayout();
 		});
-		this.plugin.register(() => {
+		this.register(() => {
 			this.treeLayoutObserver?.disconnect();
 			this.treeLayoutObserver = null;
 		});
