@@ -1998,6 +1998,11 @@ export class StructureView extends BasesView {
 				return;
 			}
 			evt.preventDefault();
+			// Opening a note also selects its row, so keyboard actions and commands target
+			// the note just opened rather than a previously clicked row.
+			this.selectionAnchorBranchKey = node.branchKey;
+			this.selectedBranchKeys = new Set([node.branchKey]);
+			this.render();
 			void this.app.workspace.openLinkText(node.filePath, "", evt.ctrlKey || evt.metaKey);
 		});
 		linkEl.addEventListener("mouseover", (evt) => {
