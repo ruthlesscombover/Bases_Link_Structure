@@ -16,7 +16,7 @@ import {
 } from "obsidian";
 import { getPluginLocale, t, type PluginLocale } from "./i18n";
 import type BasesStructurePlugin from "./main";
-import { openRenameNoteModal } from "./rename-note-modal";
+import { openRenameNoteModal, openSetPropertyModal } from "./rename-note-modal";
 import {
 	applyExplicitTemplaterTemplate,
 	subNoteTemplateFileFilter,
@@ -36,6 +36,8 @@ import { getPropertyTypeIcon } from "./native-property-widget";
 import { NextLinkEditor, nextInGroup, orderSiblings } from "./manual-order";
 
 type ParentPath = string | null;
+/** Quick-add target relative to the selected row. */
+export type QuickAddKind = "sibling" | "child";
 /** Where a dragged row lands relative to the row under the pointer. */
 type DropPosition = "before" | "into" | "after";
 
@@ -181,6 +183,8 @@ export class StructureView extends BasesView {
 	}
 
 	onload(): void {
+		this.plugin.structureViews.add(this);
+		this.register(() => this.plugin.structureViews.delete(this));
 		this.registerEvent(
 			this.app.workspace.on("active-leaf-change", () => {
 				this.refreshActiveFileHighlightFromWorkspace();
@@ -195,6 +199,17 @@ export class StructureView extends BasesView {
 
 		this.registerDomEvent(this.containerEl, "click", (evt: MouseEvent) => {
 			const target = evt.target as HTMLElement;
+			const addBtn = target.closest(".bases-structure-row-action");
+			if (addBtn) {
+				evt.preventDefault();
+				evt.stopPropagation();
+				const addRow = addBtn.closest(".bases-structure-row");
+				const addKey = addRow?.getAttr("data-branch-key");
+				const ref = this.visibleRowOrder.find((r) => r.branchKey === addKey);
+				const kind = addBtn.getAttr("data-add") === "child" ? "child" : "sibling";
+				if (ref) void this.addNoteRelativeTo(ref, kind);
+				return;
+			}
 			const spine = target.closest(".bases-structure-spine");
 			if (spine) {
 				evt.preventDefault();
@@ -225,8 +240,9 @@ export class StructureView extends BasesView {
 				return;
 			}
 
+			// Plain click selects just this row (target for Enter/Tab/Alt+arrows and commands).
 			this.selectionAnchorBranchKey = branchKey;
-			this.selectedBranchKeys.clear();
+			this.selectedBranchKeys = new Set([branchKey]);
 			this.containerEl.focus({ preventScroll: true });
 
 			const hasChildren = row.getAttr("data-has-children") === "true";
@@ -315,6 +331,25 @@ export class StructureView extends BasesView {
 					evt.preventDefault();
 					evt.stopPropagation();
 				}
+				return;
+			}
+			const keyTarget = evt.target as HTMLElement;
+			const inEditor = Boolean(
+				keyTarget.closest(".bases-structure-cell, .bases-structure-search-wrap, .bases-structure-spine"),
+			);
+			const plainKey = !evt.altKey && !evt.ctrlKey && !evt.metaKey && !evt.shiftKey;
+			if (!inEditor && plainKey && (evt.key === "Enter" || evt.key === "Tab")) {
+				if (this.addNoteFromSelection(evt.key === "Tab" ? "child" : "sibling")) {
+					evt.preventDefault();
+					evt.stopPropagation();
+				}
+				return;
+			}
+			if (!inEditor && evt.key === "Escape" && this.selectedBranchKeys.size > 0) {
+				evt.preventDefault();
+				this.selectedBranchKeys.clear();
+				this.selectionAnchorBranchKey = null;
+				this.render();
 				return;
 			}
 			if (evt.key !== "Enter" && evt.key !== " ") return;
@@ -1867,6 +1902,18 @@ export class StructureView extends BasesView {
 			});
 		});
 
+		const actions = treeInner.createDiv({ cls: "bases-structure-row-actions" });
+		for (const [kind, icon, labelKey] of [
+			["sibling", "plus", "rowAddSibling"],
+			["child", "corner-down-right", "rowAddChild"],
+		] as const) {
+			const btn = actions.createEl("button", {
+				cls: "bases-structure-row-action clickable-icon",
+				attr: { type: "button", "data-add": kind, "aria-label": t(locale, labelKey) },
+			});
+			setIcon(btn, icon);
+		}
+
 		treeInner.createDiv({
 			cls: "bases-structure-counter",
 			text: `${node.descendantCount}`,
@@ -2006,32 +2053,151 @@ export class StructureView extends BasesView {
 		return path;
 	}
 
+	/** True when focus is inside this view (used to route plugin commands). */
+	containsFocus(): boolean {
+		const active = document.activeElement;
+		return active instanceof Node && this.containerEl.contains(active);
+	}
+
+	isInside(el: HTMLElement): boolean {
+		return el.contains(this.containerEl);
+	}
+
+	/** The row keyboard actions apply to: the single selected row, else the last clicked one. */
+	private getActionRow(): VisibleRowRef | null {
+		const key =
+			this.selectedBranchKeys.size === 1
+				? [...this.selectedBranchKeys][0]
+				: this.selectionAnchorBranchKey;
+		return this.visibleRowOrder.find((r) => r.branchKey === key) ?? null;
+	}
+
+	hasActionRow(): boolean {
+		return this.getActionRow() !== null;
+	}
+
+	/** Command / shortcut entry point: add a sibling below, or a child of, the selected row. */
+	addNoteFromSelection(kind: QuickAddKind): boolean {
+		const row = this.getActionRow();
+		if (!row) return false;
+		void this.addNoteRelativeTo(row, kind);
+		return true;
+	}
+
+	/**
+	 * Creates an empty note in the reference note's folder (running the Templater template
+	 * like "Create sub-note"), links it as a sibling below or a child of the reference row,
+	 * selects it without leaving the tree, then prompts for its name.
+	 */
+	private async addNoteRelativeTo(ref: VisibleRowRef, kind: QuickAddKind): Promise<void> {
+		const loc = getPluginLocale();
+		this.relationProperty = this.getRelationPropertyFromConfig();
+		const refFile = this.app.vault.getAbstractFileByPath(ref.filePath);
+		if (!(refFile instanceof TFile)) return;
+
+		const parentPath: ParentPath = kind === "child" ? ref.filePath : ref.parentPath;
+		const parentBranchKey =
+			kind === "child"
+				? ref.branchKey
+				: ref.branchKey.includes(">")
+					? ref.branchKey.slice(0, ref.branchKey.lastIndexOf(">"))
+					: null;
+
+		let newFile: TFile;
+		try {
+			newFile = await this.createNoteWithTemplate(refFile.parent?.path ?? "");
+			if (parentPath) {
+				const parentLink = this.formatRelationLinkToParent(parentPath, newFile);
+				await this.app.fileManager.processFrontMatter(newFile, (fm: Record<string, unknown>) => {
+					fm[this.relationProperty] = [parentLink];
+				});
+			}
+		} catch (err) {
+			const detail = err instanceof Error ? err.message : String(err);
+			new Notice(t(loc, "couldNotCreateSubNote", { detail }), 8000);
+			return;
+		}
+
+		if (this.nextProperty) {
+			const key = groupKey(parentPath);
+			const group = (this.lastSiblingOrder.get(key) ?? []).filter((p) => p !== newFile.path);
+			const editor = this.createNextLinkEditor();
+			if (kind === "sibling") {
+				// Inserting at a position fixes the whole group's order (same rule as a reorder drop).
+				const order = [...group];
+				const index = order.indexOf(ref.filePath);
+				order.splice(index < 0 ? order.length : index + 1, 0, newFile.path);
+				editor.applyOrder(order, new Set(group));
+			} else if (this.lastLinkedGroups.has(key)) {
+				editor.applyOrder([...group, newFile.path], new Set(group));
+			}
+			await this.commitNextLinks(editor);
+		}
+
+		if (parentBranchKey) this.expandAncestorsByBranchKey(parentBranchKey);
+		const newKey = parentBranchKey ? `${parentBranchKey}>${newFile.path}` : newFile.path;
+		this.selectedBranchKeys = new Set([newKey]);
+		this.selectionAnchorBranchKey = newKey;
+		this.render();
+		this.promptForNewNoteName(newFile, newKey);
+	}
+
+	/** Empty note in `folderPath`, with the view's (or automatic) Templater template applied. */
+	private async createNoteWithTemplate(folderPath: string): Promise<TFile> {
+		const loc = getPluginLocale();
+		const notePath = await this.getUniqueNotePath(folderPath, t(loc, "newNoteBaseName"));
+		const newFile = await this.app.vault.create(notePath, "");
+		const templatePath = this.getSubNoteTemplatePathFromConfig();
+		if (templatePath.length > 0) {
+			const applied = await applyExplicitTemplaterTemplate(this.app, templatePath, newFile, loc);
+			if (!applied.ok) {
+				if (applied.reason.length > 0) {
+					new Notice(applied.reason, 8000);
+				}
+				await waitForAutomaticTemplaterOnFile(this.app, newFile);
+			}
+		} else {
+			await waitForAutomaticTemplaterOnFile(this.app, newFile);
+		}
+		return newFile;
+	}
+
+	/**
+	 * When the tree label is a note property (e.g. a title, for UUID-named notes) the prompt
+	 * sets that property; otherwise it renames the file. Focus returns to the tree afterwards
+	 * so Enter/Tab can keep adding notes.
+	 */
+	private promptForNewNoteName(file: TFile, branchKey: string): void {
+		const refocus = () => this.containerEl.focus({ preventScroll: true });
+		const treeProperty = this.getTreePropertyFromConfig();
+		const parsed = treeProperty ? parseBasesPropertyKey(treeProperty) : null;
+		if (parsed && parsed.type === "note") {
+			openSetPropertyModal(this.app, file, parsed.name, this.config.getDisplayName(treeProperty!), refocus);
+			return;
+		}
+		openRenameNoteModal(this.app, file, {
+			onClose: refocus,
+			onRenamed: (newPath) => {
+				const segments = branchKey.split(">");
+				segments[segments.length - 1] = newPath;
+				const renamedKey = segments.join(">");
+				if (this.selectedBranchKeys.has(branchKey)) {
+					this.selectedBranchKeys = new Set([renamedKey]);
+				}
+				if (this.selectionAnchorBranchKey === branchKey) {
+					this.selectionAnchorBranchKey = renamedKey;
+				}
+			},
+		});
+	}
+
 	private async createSubNoteUnder(parentFile: TFile, parentBranchKey: string): Promise<void> {
 		const loc = getPluginLocale();
 		this.relationProperty = this.getRelationPropertyFromConfig();
 		const folderPath = parentFile.parent?.path ?? "";
 		try {
-			const notePath = await this.getUniqueNotePath(folderPath, t(loc, "newNoteBaseName"));
-			const newFile = await this.app.vault.create(notePath, "");
+			const newFile = await this.createNoteWithTemplate(folderPath);
 			await this.app.workspace.getLeaf(false).openFile(newFile);
-
-			const templatePath = this.getSubNoteTemplatePathFromConfig();
-			if (templatePath.length > 0) {
-				const applied = await applyExplicitTemplaterTemplate(
-					this.app,
-					templatePath,
-					newFile,
-					loc,
-				);
-				if (!applied.ok) {
-					if (applied.reason.length > 0) {
-						new Notice(applied.reason, 8000);
-					}
-					await waitForAutomaticTemplaterOnFile(this.app, newFile);
-				}
-			} else {
-				await waitForAutomaticTemplaterOnFile(this.app, newFile);
-			}
 
 			const parentLink = this.formatRelationLinkToParent(parentFile.path, newFile);
 			await this.app.fileManager.processFrontMatter(newFile, (fm: Record<string, unknown>) => {

@@ -579,3 +579,31 @@
 .bases-structure-container:focus {
 	outline: none;
 }
+
+/* Quick-add buttons: shown on row hover, and on the selected row (touch devices have no hover) */
+.bases-structure-row-actions {
+	display: none;
+	flex: 0 0 auto;
+	align-items: center;
+	gap: 2px;
+}
+
+.bases-structure-row:hover .bases-structure-row-actions,
+.bases-structure-row.is-selected .bases-structure-row-actions {
+	display: flex;
+}
+
+.bases-structure-row.is-dragging .bases-structure-row-actions {
+	display: none;
+}
+
+.bases-structure-row-action {
+	width: 22px;
+	height: 22px;
+	padding: 2px;
+}
+
+.bases-structure-row-action svg {
+	width: 14px;
+	height: 14px;
+}
