@@ -72,6 +72,20 @@ interface DragState {
 	isCopyMode: boolean;
 }
 
+/**
+ * Where a drop lands. `row` is the hovered row (gets the indicator); the target may be
+ * another row: an ancestor (drop below the end of a branch, level picked by pointer X)
+ * or the first child (drop below an expanded parent).
+ */
+interface DropTarget {
+	position: DropPosition;
+	targetPath: string;
+	targetKey: string;
+	targetParent: ParentPath;
+	/** Tree depth the indicator line is indented to. */
+	indicatorDepth: number;
+}
+
 const DROP_POSITION_CLASS: Record<DropPosition, string> = {
 	before: "is-drop-before",
 	into: "is-drop-target",
@@ -517,12 +531,16 @@ export class StructureView extends BasesView {
 				if (evt.dataTransfer) {
 					evt.dataTransfer.dropEffect = this.isCtrlPressed ? "copy" : "move";
 				}
-				const position = this.computeDropPosition(row, evt.clientY);
-				if (this.dropHighlightRowEl !== row || this.dropPosition !== position) {
-					this.clearDropHighlights();
-					this.dropHighlightRowEl = row;
-					this.dropPosition = position;
-					row.addClass(DROP_POSITION_CLASS[position]);
+				const target = this.computeDropTarget(row, evt.clientX, evt.clientY);
+				if (target) {
+					const position = target.position;
+					if (this.dropHighlightRowEl !== row || this.dropPosition !== position) {
+						this.clearDropHighlights();
+						this.dropHighlightRowEl = row;
+						this.dropPosition = position;
+						row.addClass(DROP_POSITION_CLASS[position]);
+					}
+					row.style.setProperty("--bases-structure-drop-depth", String(target.indicatorDepth));
 				}
 			} else if (overTreeScroll) {
 				evt.preventDefault();
@@ -552,15 +570,17 @@ export class StructureView extends BasesView {
 			const rowEl = (evt.target as HTMLElement).closest(".bases-structure-row");
 			if (!(rowEl instanceof HTMLElement)) return;
 			const row = rowEl;
-			const filePath = row.getAttr("data-file-path");
-			const branchKey = row.getAttr("data-branch-key");
-			if (!filePath || !branchKey) return;
+			const target = this.computeDropTarget(row, evt.clientX, evt.clientY);
+			if (!target) return;
 			evt.preventDefault();
 			const copyMode = evt.ctrlKey || this.isCtrlPressed || this.dragState?.isCopyMode === true;
-			const position = this.computeDropPosition(row, evt.clientY);
-			const parentRaw = row.getAttr("data-parent-path");
-			const targetParent: ParentPath = parentRaw ? parentRaw : null;
-			void this.handleDropOnFile(filePath, branchKey, copyMode, position, targetParent);
+			void this.handleDropOnFile(
+				target.targetPath,
+				target.targetKey,
+				copyMode,
+				target.position,
+				target.targetParent,
+			);
 		});
 	}
 
@@ -2392,18 +2412,74 @@ export class StructureView extends BasesView {
 
 	private clearDropHighlights(): void {
 		this.dropHighlightRowEl?.removeClass(...Object.values(DROP_POSITION_CLASS));
+		this.dropHighlightRowEl?.style.removeProperty("--bases-structure-drop-depth");
 		this.dropHighlightRowEl = null;
 	}
 
-	/** Top/bottom quarter of a row = insert before/after (manual order only); middle = make child. */
-	private computeDropPosition(row: HTMLElement, clientY: number): DropPosition {
-		if (!this.nextProperty) return "into";
+	/**
+	 * Resolve a drop on `row`. Middle = make child; top quarter = insert before (manual
+	 * order only). Bottom quarter (manual order only):
+	 * - below an expanded parent: insert as its first child (where the line is drawn);
+	 * - below the last row of one or more branches: the pointer's X picks the level, so
+	 *   moving left past the indents inserts after the parent, grandparent, ... instead;
+	 * - otherwise: insert after this row.
+	 */
+	private computeDropTarget(row: HTMLElement, clientX: number, clientY: number): DropTarget | null {
+		const key = row.getAttr("data-branch-key");
+		const path = row.getAttr("data-file-path");
+		if (!key || !path) return null;
+		const parentRaw = row.getAttr("data-parent-path");
+		const parent: ParentPath = parentRaw ? parentRaw : null;
+		const index = this.visibleRowOrder.findIndex((r) => r.branchKey === key);
+		const depth = index >= 0 ? this.visibleRowOrder[index]!.depth : 0;
+		const self = (position: DropPosition): DropTarget => ({
+			position,
+			targetPath: path,
+			targetKey: key,
+			targetParent: parent,
+			indicatorDepth: depth,
+		});
+		if (!this.nextProperty) return self("into");
+
 		const rect = row.getBoundingClientRect();
 		const edge = rect.height * 0.25;
 		const y = clientY - rect.top;
-		if (y < edge) return "before";
-		if (y > rect.height - edge) return "after";
-		return "into";
+		if (y < edge) return self("before");
+		if (y <= rect.height - edge) return self("into");
+
+		const next = index >= 0 ? this.visibleRowOrder[index + 1] : undefined;
+		if (next && next.depth > depth && next.branchKey.startsWith(`${key}>`)) {
+			return {
+				position: "before",
+				targetPath: next.filePath,
+				targetKey: next.branchKey,
+				targetParent: next.parentPath,
+				indicatorDepth: next.depth,
+			};
+		}
+
+		// Levels this row closes: from its own depth up to the next row's depth.
+		const minDepth = next ? Math.min(next.depth, depth) : 0;
+		let level = depth;
+		if (minDepth < depth) {
+			const cell = row.querySelector(".bases-structure-tree-cell");
+			const style = cell instanceof HTMLElement ? getComputedStyle(cell) : null;
+			const indent = parseFloat(style?.getPropertyValue("--bases-structure-indent") ?? "") || 22;
+			const inset = parseFloat(style?.getPropertyValue("--bases-structure-tree-inset") ?? "") || 8;
+			const left = (cell instanceof HTMLElement ? cell.getBoundingClientRect().left : rect.left) + inset;
+			const pointerLevel = Math.floor((clientX - left) / indent);
+			level = Math.max(minDepth, Math.min(depth, pointerLevel));
+		}
+		if (level === depth) return self("after");
+		const parts = key.split(">");
+		const ancestorKey = parts.slice(0, level + 1).join(">");
+		return {
+			position: "after",
+			targetPath: parts[level]!,
+			targetKey: ancestorKey,
+			targetParent: level > 0 ? parts[level - 1]! : null,
+			indicatorDepth: level,
+		};
 	}
 
 	/**

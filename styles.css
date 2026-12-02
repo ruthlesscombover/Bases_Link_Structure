@@ -570,12 +570,16 @@
 	padding: 8px;
 }
 
-/* Manual order: insert-before/after indicators and toolbar badge */
+/* Manual order: insert-before/after indicators and toolbar badge. The line starts at
+   the indent of the level the drop lands on (--bases-structure-drop-depth). */
 .bases-structure-row.is-drop-before::before,
 .bases-structure-row.is-drop-after::after {
 	content: "";
 	position: absolute;
-	left: 0;
+	left: calc(
+		var(--bases-structure-tree-inset, 8px) +
+			var(--bases-structure-drop-depth, 0) * var(--bases-structure-indent, 22px)
+	);
 	right: 0;
 	height: 2px;
 	background: var(--interactive-accent);
