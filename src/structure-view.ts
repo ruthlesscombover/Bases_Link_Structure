@@ -33,8 +33,11 @@ import {
 	type StructureColumnModel,
 } from "./structure-cells";
 import { getPropertyTypeIcon } from "./native-property-widget";
+import { NextLinkEditor, nextInGroup, orderSiblings } from "./manual-order";
 
 type ParentPath = string | null;
+/** Where a dragged row lands relative to the row under the pointer. */
+type DropPosition = "before" | "into" | "after";
 
 interface TreeNode {
 	entry: BasesEntry;
@@ -63,10 +66,22 @@ interface DragState {
 	isCopyMode: boolean;
 }
 
+const DROP_POSITION_CLASS: Record<DropPosition, string> = {
+	before: "is-drop-before",
+	into: "is-drop-target",
+	after: "is-drop-after",
+};
+
 const VIEW_TYPE = "structure";
 const DEFAULT_RELATION_PROPERTY = "up";
 /** Passed to `file-menu` so plugins can tell this view from e.g. File explorer. */
 const FILE_MENU_SOURCE = "bases-structure";
+/** Sibling-group key for top-level notes (real paths are never empty). */
+const ROOT_GROUP_KEY = "";
+
+function groupKey(parentPath: ParentPath): string {
+	return parentPath ?? ROOT_GROUP_KEY;
+}
 
 export class StructureView extends BasesView {
 	type = VIEW_TYPE;
@@ -84,6 +99,14 @@ export class StructureView extends BasesView {
 	/** Row currently shown as drop target; avoids querySelectorAll on every dragover. */
 	private dropHighlightRowEl: HTMLElement | null = null;
 	private relationProperty = DEFAULT_RELATION_PROPERTY;
+	/** Frontmatter key holding `next` sibling links; empty = manual ordering off. */
+	private nextProperty = "";
+	/** Displayed child order per parent path ({@link ROOT_GROUP_KEY} = roots), from the last build. */
+	private lastSiblingOrder = new Map<string, string[]>();
+	/** Sibling groups that already have at least one `next` link between members. */
+	private lastLinkedGroups = new Set<string>();
+	private dropPosition: DropPosition = "into";
+	private toolbarOrderIndicatorEl: HTMLElement | null = null;
 	private isCtrlPressed = false;
 	/** Local tree filter (does not use Bases query — keeps full entry set). */
 	private filterQuery = "";
@@ -151,7 +174,10 @@ export class StructureView extends BasesView {
 		this.scrollEl = scrollEl;
 		this.scrollEl.addClass("bases-structure-host");
 		this.plugin = plugin;
-		this.containerEl = scrollEl.createDiv({ cls: "bases-structure-container" });
+		this.containerEl = scrollEl.createDiv({
+			cls: "bases-structure-container",
+			attr: { tabindex: "-1" },
+		});
 	}
 
 	onload(): void {
@@ -201,6 +227,7 @@ export class StructureView extends BasesView {
 
 			this.selectionAnchorBranchKey = branchKey;
 			this.selectedBranchKeys.clear();
+			this.containerEl.focus({ preventScroll: true });
 
 			const hasChildren = row.getAttr("data-has-children") === "true";
 			if (hasChildren) {
@@ -241,6 +268,31 @@ export class StructureView extends BasesView {
 						void this.app.fileManager.promptForDeletion(file);
 					}),
 			);
+			if (this.nextProperty) {
+				const rowParentRaw = row.getAttr("data-parent-path");
+				const rowParent: ParentPath = rowParentRaw ? rowParentRaw : null;
+				const siblings = this.lastSiblingOrder.get(groupKey(rowParent)) ?? [];
+				const index = siblings.indexOf(path);
+				menu.addSeparator();
+				menu.addItem((item) =>
+					item
+						.setTitle(t(loc, "menuMoveUp"))
+						.setIcon("arrow-up")
+						.setDisabled(index <= 0)
+						.onClick(() => {
+							void this.moveWithinSiblings(path, rowParent, -1);
+						}),
+				);
+				menu.addItem((item) =>
+					item
+						.setTitle(t(loc, "menuMoveDown"))
+						.setIcon("arrow-down")
+						.setDisabled(index < 0 || index >= siblings.length - 1)
+						.onClick(() => {
+							void this.moveWithinSiblings(path, rowParent, 1);
+						}),
+				);
+			}
 			menu.addSeparator();
 			const parentBranchKey = row.getAttr("data-branch-key") ?? "";
 			menu.addItem((item) =>
@@ -256,6 +308,15 @@ export class StructureView extends BasesView {
 		});
 
 		this.plugin.registerDomEvent(this.containerEl, "keydown", (evt: KeyboardEvent) => {
+			if (evt.altKey && (evt.key === "ArrowUp" || evt.key === "ArrowDown")) {
+				const target = evt.target as HTMLElement;
+				if (target.closest(".bases-structure-cell, .bases-structure-search-wrap")) return;
+				if (this.handleKeyboardMove(evt.key === "ArrowUp" ? -1 : 1)) {
+					evt.preventDefault();
+					evt.stopPropagation();
+				}
+				return;
+			}
 			if (evt.key !== "Enter" && evt.key !== " ") return;
 			const spine = (evt.target as HTMLElement).closest(
 				".bases-structure-spine",
@@ -354,10 +415,12 @@ export class StructureView extends BasesView {
 				if (evt.dataTransfer) {
 					evt.dataTransfer.dropEffect = this.isCtrlPressed ? "copy" : "move";
 				}
-				if (this.dropHighlightRowEl !== row) {
-					this.dropHighlightRowEl?.removeClass("is-drop-target");
+				const position = this.computeDropPosition(row, evt.clientY);
+				if (this.dropHighlightRowEl !== row || this.dropPosition !== position) {
+					this.clearDropHighlights();
 					this.dropHighlightRowEl = row;
-					row.addClass("is-drop-target");
+					this.dropPosition = position;
+					row.addClass(DROP_POSITION_CLASS[position]);
 				}
 			} else if (overTreeScroll) {
 				evt.preventDefault();
@@ -374,7 +437,7 @@ export class StructureView extends BasesView {
 			const row = rowEl;
 			const related = evt.relatedTarget as HTMLElement | null;
 			if (related && row.contains(related)) return;
-			row.removeClass("is-drop-target");
+			row.removeClass(...Object.values(DROP_POSITION_CLASS));
 			if (this.dropHighlightRowEl === row) {
 				this.dropHighlightRowEl = null;
 			}
@@ -392,7 +455,10 @@ export class StructureView extends BasesView {
 			if (!filePath || !branchKey) return;
 			evt.preventDefault();
 			const copyMode = evt.ctrlKey || this.isCtrlPressed || this.dragState?.isCopyMode === true;
-			void this.handleDropOnFile(filePath, branchKey, copyMode);
+			const position = this.computeDropPosition(row, evt.clientY);
+			const parentRaw = row.getAttr("data-parent-path");
+			const targetParent: ParentPath = parentRaw ? parentRaw : null;
+			void this.handleDropOnFile(filePath, branchKey, copyMode, position, targetParent);
 		});
 	}
 
@@ -570,9 +636,11 @@ export class StructureView extends BasesView {
 
 	private render(): void {
 		this.relationProperty = this.getRelationPropertyFromConfig();
+		this.nextProperty = this.getNextPropertyFromConfig();
 		this.ensureToolbarShell();
 		const loc = getPluginLocale();
 		this.refreshToolbarI18n(loc);
+		this.toolbarOrderIndicatorEl?.toggleClass("is-hidden", !this.nextProperty);
 		this.filterQuery = this.searchInputEl?.value ?? "";
 		this.columnModel = splitVisibleProperties(
 			this.getVisiblePropertyIds(),
@@ -921,6 +989,12 @@ export class StructureView extends BasesView {
 			this.revealAndScrollToActiveFile();
 		});
 
+		const orderIndicator = toolbarLeft.createDiv({
+			cls: "bases-structure-order-indicator is-hidden",
+		});
+		this.toolbarOrderIndicatorEl = orderIndicator;
+		setIcon(orderIndicator, "list-ordered");
+
 		const searchWrap = toolbar.createDiv({ cls: "bases-structure-search-wrap" });
 		this.searchWrapEl = searchWrap;
 
@@ -990,6 +1064,13 @@ export class StructureView extends BasesView {
 		if (rev) {
 			rev.setAttr("aria-label", t(locale, "showActiveFileAria"));
 			rev.removeAttribute("title");
+		}
+		const orderEl = this.toolbarOrderIndicatorEl;
+		if (orderEl) {
+			orderEl.setAttr(
+				"aria-label",
+				t(locale, "manualOrderIndicatorAria", { property: this.nextProperty }),
+			);
 		}
 		const search = this.searchInputEl;
 		if (search) {
@@ -1200,6 +1281,11 @@ export class StructureView extends BasesView {
 		return null;
 	}
 
+	private getNextPropertyFromConfig(): string {
+		const raw = this.config?.get("nextProperty");
+		return typeof raw === "string" ? raw.trim() : "";
+	}
+
 	private getRelationPropertyFromConfig(): string {
 		const raw = this.config?.get("relationProperty");
 		if (typeof raw === "string" && raw.trim().length > 0) {
@@ -1289,10 +1375,15 @@ export class StructureView extends BasesView {
 
 		const { parentMap, childrenMap } = this.buildRelationMaps(entries);
 
-		const roots = entries.filter((entry) => {
-			const parents = parentMap.get(entry.file.path) ?? [];
-			return parents.length === 0;
-		});
+		const roots = this.applySiblingOrder(
+			entries,
+			entryMap,
+			childrenMap,
+			entries.filter((entry) => {
+				const parents = parentMap.get(entry.file.path) ?? [];
+				return parents.length === 0;
+			}),
+		);
 
 		const buildNode = (
 			entry: BasesEntry,
@@ -1337,6 +1428,206 @@ export class StructureView extends BasesView {
 		return roots.map((root) =>
 			buildNode(root, null, 0, new Set<string>(), root.file.path),
 		);
+	}
+
+	/**
+	 * Reorders `childrenMap` in place (and returns ordered roots) by `next` link chains,
+	 * keeping Bases sort as the fallback. Records each group's order for drag/move edits.
+	 */
+	private applySiblingOrder(
+		entries: BasesEntry[],
+		entryMap: Map<string, BasesEntry>,
+		childrenMap: Map<string, string[]>,
+		roots: BasesEntry[],
+	): BasesEntry[] {
+		this.lastSiblingOrder = new Map();
+		this.lastLinkedGroups = new Set();
+		const rootPaths = roots.map((entry) => entry.file.path);
+		if (!this.nextProperty) {
+			for (const [parent, children] of childrenMap) {
+				this.lastSiblingOrder.set(parent, [...children]);
+			}
+			this.lastSiblingOrder.set(ROOT_GROUP_KEY, rootPaths);
+			return roots;
+		}
+
+		const inView = new Set(entries.map((entry) => entry.file.path));
+		const nextCache = new Map<string, string[]>();
+		const nextOf = (path: string): string[] => {
+			let targets = nextCache.get(path);
+			if (!targets) {
+				const file = this.app.vault.getAbstractFileByPath(path);
+				targets =
+					file instanceof TFile
+						? this.extractPathsFromFrontmatter(this.readNextRaw(file), file)
+						: [];
+				nextCache.set(path, targets);
+			}
+			return targets;
+		};
+		const successor = (path: string, group: Set<string>) =>
+			nextInGroup(path, group, nextOf, (p) => inView.has(p));
+		const orderGroup = (key: string, paths: string[]): string[] => {
+			const result = orderSiblings(paths, successor);
+			this.lastSiblingOrder.set(key, result.order);
+			if (result.linked) this.lastLinkedGroups.add(key);
+			return result.order;
+		};
+
+		for (const [parent, children] of childrenMap) {
+			childrenMap.set(parent, orderGroup(parent, children));
+		}
+		return orderGroup(ROOT_GROUP_KEY, rootPaths)
+			.map((path) => entryMap.get(path))
+			.filter((entry): entry is BasesEntry => entry !== undefined);
+	}
+
+	private readNextRaw(file: TFile): string[] {
+		const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+		if (!fm || typeof fm !== "object" || Array.isArray(fm)) return [];
+		return this.normalizeFrontmatterLinks((fm as Record<string, unknown>)[this.nextProperty]);
+	}
+
+	private createNextLinkEditor(): NextLinkEditor {
+		const property = this.nextProperty;
+		const fileAt = (path: string) => {
+			const file = this.app.vault.getAbstractFileByPath(path);
+			return file instanceof TFile ? file : null;
+		};
+		return new NextLinkEditor({
+			readRaw: (path) => {
+				const file = fileAt(path);
+				return file ? this.readNextRaw(file) : [];
+			},
+			resolve: (raw, sourcePath) => {
+				const file = fileAt(sourcePath);
+				return file ? this.resolvePathFromString(raw, file) : null;
+			},
+			formatLink: (targetPath, sourcePath) => {
+				const target = fileAt(targetPath);
+				return target
+					? this.app.fileManager.generateMarkdownLink(target, sourcePath)
+					: this.formatFallbackRelationLink(targetPath);
+			},
+			write: async (path, raws) => {
+				const file = fileAt(path);
+				if (!file) return;
+				await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+					if (raws.length === 0) {
+						delete fm[property];
+					} else {
+						fm[property] = raws;
+					}
+				});
+			},
+		});
+	}
+
+	private async commitNextLinks(editor: NextLinkEditor): Promise<void> {
+		try {
+			await editor.commit();
+		} catch (err) {
+			const detail = err instanceof Error ? err.message : String(err);
+			new Notice(t(getPluginLocale(), "couldNotSaveOrder", { detail }), 8000);
+		}
+	}
+
+	/** Swap a note with its neighbour among the siblings under `parentPath`. */
+	private async moveWithinSiblings(
+		filePath: string,
+		parentPath: ParentPath,
+		delta: -1 | 1,
+	): Promise<void> {
+		if (!this.nextProperty) return;
+		const group = this.lastSiblingOrder.get(groupKey(parentPath));
+		if (!group) return;
+		const from = group.indexOf(filePath);
+		const to = from + delta;
+		if (from < 0 || to < 0 || to >= group.length) return;
+		const order = [...group];
+		order[from] = order[to]!;
+		order[to] = filePath;
+		const editor = this.createNextLinkEditor();
+		editor.applyOrder(order, new Set(group));
+		await this.commitNextLinks(editor);
+		this.render();
+	}
+
+	/** Alt+Up/Down on the selected (or last clicked) row. Returns true when handled. */
+	private handleKeyboardMove(delta: -1 | 1): boolean {
+		if (!this.nextProperty) return false;
+		const key =
+			this.selectedBranchKeys.size === 1
+				? [...this.selectedBranchKeys][0]
+				: this.selectionAnchorBranchKey;
+		const row = this.visibleRowOrder.find((r) => r.branchKey === key);
+		if (!row) return false;
+		this.selectedBranchKeys = new Set([row.branchKey]);
+		this.selectionAnchorBranchKey = row.branchKey;
+		void this.moveWithinSiblings(row.filePath, row.parentPath, delta);
+		return true;
+	}
+
+	/**
+	 * Insert dragged notes before/after a target row: reparent to the target's parent when
+	 * needed, splice them out of their old sibling chain, then link the whole target group.
+	 */
+	private async handleReorderDrop(
+		sources: DragSourceItem[],
+		targetPath: string,
+		targetParent: ParentPath,
+		position: DropPosition,
+		isCopyMode: boolean,
+	): Promise<void> {
+		if (sources.some((s) => s.filePath === targetPath)) return;
+		const loc = getPluginLocale();
+		// A note cannot be top-level and keep its parents, so copying to the top level is a move.
+		const copy = isCopyMode && targetParent !== null;
+		const groups = this.lastSiblingOrder;
+		const targetGroup = groups.get(groupKey(targetParent)) ?? [];
+		const entries = this.getAllEntries();
+		const entryMap = new Map(entries.map((e) => [e.file.path, e] as const));
+		const { childrenMap } = this.buildRelationMaps(entries);
+		const editor = this.createNextLinkEditor();
+		const placed: string[] = [];
+
+		for (const item of sources) {
+			if (placed.includes(item.filePath)) continue;
+			const entry = entryMap.get(item.filePath);
+			if (!entry) continue;
+			if (targetParent && this.wouldCreateCycle(item.filePath, targetParent, childrenMap)) {
+				if (sources.length === 1) new Notice(t(loc, "noticeCycle"));
+				continue;
+			}
+			if (item.parentPath !== targetParent) {
+				try {
+					await this.updateRelationForMove(entry.file, targetParent, item.parentPath, copy);
+				} catch (err) {
+					const detail = err instanceof Error ? err.message : String(err);
+					new Notice(
+						t(loc, "couldNotSaveRelation", { name: entry.file.basename, detail }),
+						8000,
+					);
+					continue;
+				}
+				if (!copy) {
+					editor.spliceOut(item.filePath, groups.get(groupKey(item.parentPath)) ?? []);
+				}
+			}
+			placed.push(item.filePath);
+		}
+		if (placed.length === 0) return;
+
+		const order = targetGroup.filter((path) => !placed.includes(path));
+		let index = order.indexOf(targetPath);
+		if (index < 0) index = order.length;
+		else if (position === "after") index += 1;
+		order.splice(index, 0, ...placed);
+		editor.applyOrder(order, new Set(targetGroup));
+		await this.commitNextLinks(editor);
+
+		this.selectedBranchKeys.clear();
+		this.selectionAnchorBranchKey = null;
 	}
 
 	private countDescendants(children: TreeNode[]): number {
@@ -1672,8 +1963,19 @@ export class StructureView extends BasesView {
 	}
 
 	private clearDropHighlights(): void {
-		this.dropHighlightRowEl?.removeClass("is-drop-target");
+		this.dropHighlightRowEl?.removeClass(...Object.values(DROP_POSITION_CLASS));
 		this.dropHighlightRowEl = null;
+	}
+
+	/** Top/bottom quarter of a row = insert before/after (manual order only); middle = make child. */
+	private computeDropPosition(row: HTMLElement, clientY: number): DropPosition {
+		if (!this.nextProperty) return "into";
+		const rect = row.getBoundingClientRect();
+		const edge = rect.height * 0.25;
+		const y = clientY - rect.top;
+		if (y < edge) return "before";
+		if (y > rect.height - edge) return "after";
+		return "into";
 	}
 
 	/**
@@ -1735,6 +2037,14 @@ export class StructureView extends BasesView {
 			await this.app.fileManager.processFrontMatter(newFile, (fm: Record<string, unknown>) => {
 				fm[this.relationProperty] = [parentLink];
 			});
+			if (this.nextProperty && this.lastLinkedGroups.has(parentFile.path)) {
+				const group = (this.lastSiblingOrder.get(parentFile.path) ?? []).filter(
+					(path) => path !== newFile.path,
+				);
+				const editor = this.createNextLinkEditor();
+				editor.applyOrder([...group, newFile.path], new Set(group));
+				await this.commitNextLinks(editor);
+			}
 			this.expandAncestorsByBranchKey(parentBranchKey);
 			this.render();
 		} catch (err) {
@@ -1747,6 +2057,8 @@ export class StructureView extends BasesView {
 		targetFilePath: string,
 		targetBranchKey: string,
 		isCopyMode: boolean,
+		position: DropPosition = "into",
+		targetParentPath: ParentPath = null,
 	): Promise<void> {
 		this.stopDragAutoScroll();
 		const drag = this.dragState;
@@ -1755,8 +2067,23 @@ export class StructureView extends BasesView {
 		this.clearDropHighlights();
 		if (!drag) return;
 
+		if (position !== "into" && this.nextProperty) {
+			await this.handleReorderDrop(
+				drag.sources,
+				targetFilePath,
+				targetParentPath,
+				position,
+				isCopyMode,
+			);
+			this.render();
+			return;
+		}
+
 		const loc = getPluginLocale();
 		const ordered = this.sortSourcesDeepestFirst(drag.sources);
+		const groups = this.lastSiblingOrder;
+		const editor = this.nextProperty ? this.createNextLinkEditor() : null;
+		const appended: string[] = [];
 		let moved = 0;
 		for (const item of ordered) {
 			if (item.filePath === targetFilePath) {
@@ -1784,6 +2111,12 @@ export class StructureView extends BasesView {
 					isCopyMode,
 				);
 				moved += 1;
+				if (editor && item.parentPath !== targetFilePath) {
+					if (!isCopyMode) {
+						editor.spliceOut(item.filePath, groups.get(groupKey(item.parentPath)) ?? []);
+					}
+					appended.push(item.filePath);
+				}
 			} catch (err) {
 				const detail = err instanceof Error ? err.message : String(err);
 				new Notice(
@@ -1794,6 +2127,19 @@ export class StructureView extends BasesView {
 					8000,
 				);
 			}
+		}
+
+		if (editor) {
+			// Target already manually ordered: new children go to the end, in visual order.
+			if (appended.length > 0 && this.lastLinkedGroups.has(targetFilePath)) {
+				const group = groups.get(targetFilePath) ?? [];
+				const rowIndex = new Map(this.visibleRowOrder.map((r, i) => [r.filePath, i] as const));
+				const added = appended
+					.filter((p) => !group.includes(p))
+					.sort((a, b) => (rowIndex.get(a) ?? 0) - (rowIndex.get(b) ?? 0));
+				editor.applyOrder([...group, ...added], new Set(group));
+			}
+			await this.commitNextLinks(editor);
 		}
 
 		if (moved > 0) {
@@ -1824,14 +2170,19 @@ export class StructureView extends BasesView {
 		return false;
 	}
 
+	/** `newParentPath` null = make it a top-level note (removes `oldParentPath` only). */
 	private async updateRelationForMove(
 		file: TFile,
-		newParentPath: string,
+		newParentPath: string | null,
 		oldParentPath: ParentPath,
 		isCopyMode: boolean,
 	): Promise<void> {
+		// Dropping onto the current parent must not remove that parent below.
+		if (newParentPath === oldParentPath) return;
+		if (newParentPath === null && isCopyMode) return;
 		const property = this.relationProperty;
-		const newParentLink = this.formatRelationLinkToParent(newParentPath, file);
+		const newParentLink =
+			newParentPath === null ? null : this.formatRelationLinkToParent(newParentPath, file);
 
 		await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 			const current = fm[property];
@@ -1844,7 +2195,7 @@ export class StructureView extends BasesView {
 			const alreadyHasNewParent = relationItems.some(
 				(item) => item.resolvedPath === newParentPath,
 			);
-			if (!alreadyHasNewParent) {
+			if (newParentLink !== null && !alreadyHasNewParent) {
 				relationItems.push({ raw: newParentLink, resolvedPath: newParentPath });
 			}
 
@@ -1917,6 +2268,13 @@ export class StructureView extends BasesView {
 				type: "text",
 				default: DEFAULT_RELATION_PROPERTY,
 				placeholder: t(loc, "viewOptionRelationPlaceholder"),
+			},
+			{
+				key: "nextProperty",
+				displayName: t(loc, "viewOptionNextProperty"),
+				type: "text",
+				default: "",
+				placeholder: t(loc, "viewOptionNextPlaceholder"),
 			},
 			{
 				key: "treeProperty",
