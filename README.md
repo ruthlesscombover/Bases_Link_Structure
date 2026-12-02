@@ -14,7 +14,7 @@ Each file has an up property (configurable in view settings) that stores a link 
 
 # Features
 Structure view — displays your vault as a hierarchical tree based on up links.
-Drag and drop — move files by their drag handle (⠿, shown on hover left of the expand arrow); links update automatically. Drop on the middle of a row to make a child, or on its top/bottom edge to insert before/after (manual order). Hold Ctrl to copy to a new location without removing from the old one.
+Drag and drop — move files by their handle (the coloured block between the expand arrow and the name; its colour can come from a property or formula via the "Handle color" view option); links update automatically. Drop on the middle of a row to make a child, or on its top/bottom edge to insert before/after (manual order). Hold Ctrl to copy to a new location without removing from the old one.
 Multi-select — click and drag across rows to select a range, Shift+click to extend, Ctrl/Cmd+click to add or remove a row; drag any selected row's handle to move them together; all links update at once.
 Active file highlight — a button reveals the current file in the tree. If it appears in multiple places, each press jumps to the next one. (Requires the view to be placed in the sidebar.)
 Obsidian-native — respects system link settings (wiki/markdown, absolute/relative/shortest path). Uses standard Bases filters to control which notes are shown.

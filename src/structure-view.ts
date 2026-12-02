@@ -1367,7 +1367,12 @@ export class StructureView extends BasesView {
 			const br = block.getBoundingClientRect();
 			const pr = parentRowEl.getBoundingClientRect();
 			const lr = lastRowEl.getBoundingClientRect();
-			const topPx = pr.top + pr.height / 2 - br.top;
+			const toggle = parentRowEl.querySelector(".bases-structure-toggle-wrap");
+			const toggleBottom =
+				toggle instanceof HTMLElement
+					? toggle.getBoundingClientRect().bottom + 2
+					: pr.top + pr.height / 2;
+			const topPx = toggleBottom - br.top;
 			const bottomPx = lr.top + lr.height / 2 - br.top;
 			const h = Math.max(0, bottomPx - topPx);
 			spineEl.style.top = `${topPx}px`;
@@ -1504,6 +1509,20 @@ export class StructureView extends BasesView {
 			return raw.trim() as BasesPropertyId;
 		}
 		return null;
+	}
+
+	/**
+	 * Handle colour from the configured property/formula: any CSS colour string
+	 * (name, hex, rgb(), hsl()...). Empty or invalid values fall back to the theme grey.
+	 */
+	private getHandleColor(entry: BasesEntry): string | null {
+		const raw = this.config?.get("handleColorProperty");
+		if (typeof raw !== "string" || raw.trim().length === 0) return null;
+		const value = entry.getValue(raw.trim() as BasesPropertyId);
+		if (value == null || value instanceof NullValue) return null;
+		const color = value.toString().trim();
+		if (color.length === 0 || !CSS.supports("color", color)) return null;
+		return color;
 	}
 
 	private getNextPropertyFromConfig(): string {
@@ -2038,12 +2057,6 @@ export class StructureView extends BasesView {
 		treeCell.style.setProperty("--bases-structure-depth", String(node.depth));
 
 		const treeInner = treeCell.createDiv({ cls: "bases-structure-tree-inner" });
-		// Only the handle starts a move; it floats over the indent left of the toggle.
-		const handle = treeInner.createDiv({
-			cls: "bases-structure-drag-handle",
-			attr: { draggable: "true", "aria-label": t(locale, "dragHandleAria") },
-		});
-		setIcon(handle, "grip-vertical");
 
 		const toggleWrap = treeInner.createDiv({ cls: "bases-structure-toggle-wrap" });
 		if (hasChildren) {
@@ -2060,6 +2073,14 @@ export class StructureView extends BasesView {
 		} else {
 			toggleWrap.createSpan({ cls: "bases-structure-toggle-placeholder" });
 		}
+
+		// Coloured block between toggle and label: the only place a move can start.
+		const handle = treeInner.createDiv({
+			cls: "bases-structure-drag-handle",
+			attr: { draggable: "true", "aria-label": t(locale, "dragHandleAria") },
+		});
+		const handleColor = this.getHandleColor(node.entry);
+		if (handleColor) handle.style.setProperty("--bases-structure-handle-color", handleColor);
 
 		const titleEl = treeInner.createDiv({ cls: "bases-structure-title" });
 		if (this.inlineEdit?.branchKey === node.branchKey) {
@@ -2724,6 +2745,13 @@ export class StructureView extends BasesView {
 				type: "property",
 				default: "",
 				placeholder: t(loc, "viewOptionTreePropertyPlaceholder"),
+			},
+			{
+				key: "handleColorProperty",
+				displayName: t(loc, "viewOptionHandleColor"),
+				type: "property",
+				default: "",
+				placeholder: t(loc, "viewOptionHandleColorPlaceholder"),
 			},
 			{
 				key: "labelEditProperty",

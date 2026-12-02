@@ -54,13 +54,18 @@
 	   scrollbar strip when nothing overflows, it reads as dead space on the right. */
 	scrollbar-gutter: auto;
 	-webkit-overflow-scrolling: touch;
-	--bases-structure-tree-line: color-mix(in srgb, var(--text-muted) 78%, var(--text-normal));
+	/* Branch lines use Obsidian's indentation-guide colours: muted by default, brighter
+	   on the branch being hovered (fallbacks for themes without the guide vars). */
+	--bases-structure-tree-line: var(--nav-indentation-guide-color, var(--indentation-guide-color, var(--background-modifier-border)));
+	--bases-structure-tree-line-active: var(--indentation-guide-color-active, var(--text-faint));
+	--bases-structure-line-width: 2px;
 	--bases-structure-indent: 22px;
 	/* Inset of tree content from the pane edge. Kept off the row box so separators
 	   and hover highlights stay edge to edge; tree-line math adds it back below. */
-	--bases-structure-tree-inset: 18px;
-	--bases-structure-spine-left: 17px;
-	--bases-structure-spine-width: 2px;
+	--bases-structure-tree-inset: 8px;
+	/* The vertical spine runs under the centre of the parent's 16px expand toggle. */
+	--bases-structure-spine-left: calc(8px - var(--bases-structure-line-width) / 2);
+	--bases-structure-spine-width: var(--bases-structure-line-width);
 	--bases-structure-row-height: 30px;
 	--bases-structure-grid-cols: 280px;
 }
@@ -278,12 +283,18 @@
 	background: linear-gradient(
 		to right,
 		transparent 0,
-		transparent calc(50% - 1px),
-		var(--bases-structure-tree-line) calc(50% - 1px),
-		var(--bases-structure-tree-line) calc(50% + 1px),
-		transparent calc(50% + 1px),
+		transparent calc(50% - var(--bases-structure-line-width) / 2),
+		var(--bases-structure-spine-color, var(--bases-structure-tree-line)) calc(50% - var(--bases-structure-line-width) / 2),
+		var(--bases-structure-spine-color, var(--bases-structure-tree-line)) calc(50% + var(--bases-structure-line-width) / 2),
+		transparent calc(50% + var(--bases-structure-line-width) / 2),
 		transparent 100%
 	);
+}
+
+/* Brighten a branch while hovering its spine or one of its direct child rows. */
+.bases-structure-spine:hover,
+.bases-structure-children:has(> .bases-structure-item > .bases-structure-row:hover) > .bases-structure-spine {
+	--bases-structure-spine-color: var(--bases-structure-tree-line-active);
 }
 
 .bases-structure-spine:focus {
@@ -379,9 +390,14 @@
 	);
 	width: var(--bases-structure-arm);
 	height: 0;
-	border-top: 2px solid var(--bases-structure-tree-line);
+	border-top: var(--bases-structure-line-width) solid var(--bases-structure-tree-line);
 	transform: translateY(-50%);
 	pointer-events: none;
+}
+
+.bases-structure-children:has(> .bases-structure-spine:hover) > .bases-structure-item > .bases-structure-row .bases-structure-tree-cell::before,
+.bases-structure-children:has(> .bases-structure-item > .bases-structure-row:hover) > .bases-structure-item > .bases-structure-row .bases-structure-tree-cell::before {
+	border-top-color: var(--bases-structure-tree-line-active);
 }
 
 .bases-structure-row:hover {
@@ -620,53 +636,29 @@
 	font: inherit;
 }
 
-/* Drag handle: the only way to start a move. Floats over the indent left of the
-   toggle (no layout space), shown on hover/selection; its background hides the
-   short connector segment beneath it. */
+/* Drag handle: a coloured block between the toggle and the label, and the only
+   place a move can start. Colour comes from the "Handle color" view option
+   (--bases-structure-handle-color on the element), else a quiet theme grey. */
 .bases-structure-drag-handle {
-	position: absolute;
-	left: -18px;
-	top: 50%;
-	z-index: 4;
-	display: none;
-	align-items: center;
-	justify-content: center;
-	width: 16px;
-	height: 22px;
-	transform: translateY(-50%);
-	border-radius: var(--radius-s, 4px);
-	color: var(--text-faint);
-	background: var(--background-primary);
+	flex: 0 0 auto;
+	width: 8px;
+	height: 16px;
+	border-radius: 3px;
+	background: var(--bases-structure-handle-color, var(--color-base-40, var(--text-faint)));
 	cursor: grab;
-}
-
-.bases-structure-drag-handle svg {
-	width: 14px;
-	height: 14px;
+	transition: transform 100ms ease, box-shadow 100ms ease;
 }
 
 .bases-structure-drag-handle:hover {
-	color: var(--text-normal);
+	transform: scaleX(1.25);
+	box-shadow: 0 0 0 1px var(--background-modifier-border-focus);
 }
 
 .bases-structure-drag-handle:active {
 	cursor: grabbing;
 }
 
-.bases-structure-row:hover .bases-structure-drag-handle,
-.bases-structure-row.is-selected .bases-structure-drag-handle {
-	display: flex;
-}
-
-.bases-structure-row:hover .bases-structure-drag-handle {
-	background: linear-gradient(var(--background-modifier-hover), var(--background-modifier-hover)),
-		var(--background-primary);
-}
-
-.bases-structure-row.is-selected .bases-structure-drag-handle {
-	background: color-mix(in srgb, var(--interactive-accent) 22%, var(--background-primary));
-}
-
-.bases-structure-row.is-active-file .bases-structure-drag-handle {
-	background: color-mix(in srgb, var(--interactive-accent) 42%, var(--background-primary));
+/* Leaf rows have an empty toggle slot: carry the arm across it to the handle. */
+.bases-structure-row:not([data-has-children="true"]) .bases-structure-tree-cell:not(.is-root)::before {
+	width: calc(var(--bases-structure-arm) + 16px + 6px);
 }
