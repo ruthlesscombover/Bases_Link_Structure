@@ -12,11 +12,12 @@ import {
 	ViewOption,
 	Notice,
 	Menu,
+	Scope,
 	setIcon,
 } from "obsidian";
 import { getPluginLocale, t, type PluginLocale } from "./i18n";
 import type BasesStructurePlugin from "./main";
-import { openRenameNoteModal, openSetPropertyModal } from "./rename-note-modal";
+import { commitLabelEdit, initialLabelValue, resolveLabelEditTarget } from "./inline-label-edit";
 import {
 	applyExplicitTemplaterTemplate,
 	subNoteTemplateFileFilter,
@@ -109,6 +110,17 @@ export class StructureView extends BasesView {
 	private lastLinkedGroups = new Set<string>();
 	private dropPosition: DropPosition = "into";
 	private toolbarOrderIndicatorEl: HTMLElement | null = null;
+	/**
+	 * Row whose tree label is being edited inline. Survives re-renders (the draft is kept)
+	 * and waits up to `expiresAt` for a just-created note's row to appear.
+	 */
+	private inlineEdit: {
+		branchKey: string;
+		draft: string | null;
+		selectAll: boolean;
+		expiresAt: number;
+	} | null = null;
+	private inlineEditInput: HTMLInputElement | null = null;
 	private isCtrlPressed = false;
 	/** Local tree filter (does not use Bases query — keeps full entry set). */
 	private filterQuery = "";
@@ -199,6 +211,7 @@ export class StructureView extends BasesView {
 
 		this.registerDomEvent(this.containerEl, "click", (evt: MouseEvent) => {
 			const target = evt.target as HTMLElement;
+			if (target.closest(".bases-structure-inline-edit")) return;
 			const addBtn = target.closest(".bases-structure-row-action");
 			if (addBtn) {
 				evt.preventDefault();
@@ -272,7 +285,8 @@ export class StructureView extends BasesView {
 					.setTitle(t(loc, "menuRename"))
 					.setIcon("pencil")
 					.onClick(() => {
-						openRenameNoteModal(this.app, file);
+						const renameKey = row.getAttr("data-branch-key");
+						if (renameKey) this.startInlineEdit(renameKey, 0);
 					}),
 			);
 			menu.addItem((item) =>
@@ -310,13 +324,14 @@ export class StructureView extends BasesView {
 				);
 			}
 			menu.addSeparator();
-			const parentBranchKey = row.getAttr("data-branch-key") ?? "";
+			const rowKey = row.getAttr("data-branch-key") ?? "";
+			const rowRef = this.visibleRowOrder.find((r) => r.branchKey === rowKey);
 			menu.addItem((item) =>
 				item
 					.setTitle(t(loc, "menuCreateSubNote"))
 					.setIcon("file-plus")
 					.onClick(() => {
-						void this.createSubNoteUnder(file, parentBranchKey);
+						if (rowRef) void this.addNoteRelativeTo(rowRef, "child");
 					}),
 			);
 			this.addChild(menu);
@@ -335,7 +350,9 @@ export class StructureView extends BasesView {
 			}
 			const keyTarget = evt.target as HTMLElement;
 			const inEditor = Boolean(
-				keyTarget.closest(".bases-structure-cell, .bases-structure-search-wrap, .bases-structure-spine"),
+				keyTarget.closest(
+					".bases-structure-cell, .bases-structure-search-wrap, .bases-structure-spine, .bases-structure-inline-edit",
+				),
 			);
 			const plainKey = !evt.altKey && !evt.ctrlKey && !evt.metaKey && !evt.shiftKey;
 			if (!inEditor && plainKey && (evt.key === "Enter" || evt.key === "Tab")) {
@@ -347,6 +364,7 @@ export class StructureView extends BasesView {
 			}
 			if (!inEditor && evt.key === "Escape" && this.selectedBranchKeys.size > 0) {
 				evt.preventDefault();
+				evt.stopPropagation();
 				this.selectedBranchKeys.clear();
 				this.selectionAnchorBranchKey = null;
 				this.render();
@@ -365,6 +383,7 @@ export class StructureView extends BasesView {
 			}
 		});
 
+		this.registerTreeKeyScope();
 		this.registerDelegatedTreeDragDrop();
 	}
 
@@ -588,7 +607,9 @@ export class StructureView extends BasesView {
 	}
 
 	public onDataUpdated(): void {
-		if (this.focusedCellCount > 0 || this.columnResizeState) {
+		const typingInline =
+			this.inlineEditInput !== null && document.activeElement === this.inlineEditInput;
+		if (this.focusedCellCount > 0 || this.columnResizeState || typingInline) {
 			this.pendingRenderWhileFocused = true;
 			return;
 		}
@@ -669,7 +690,19 @@ export class StructureView extends BasesView {
 		}
 	}
 
+	/**
+	 * Rebuilds the tree. If focus was inside the view (e.g. on an expand button that the
+	 * rebuild removes), it is kept on the container so tree keys (Enter, Tab, F2…) still work.
+	 */
 	private render(): void {
+		const hadFocus = this.containsFocus();
+		this.renderTree();
+		if (hadFocus && !this.containsFocus()) {
+			this.containerEl.focus({ preventScroll: true });
+		}
+	}
+
+	private renderTree(): void {
 		this.relationProperty = this.getRelationPropertyFromConfig();
 		this.nextProperty = this.getNextPropertyFromConfig();
 		this.ensureToolbarShell();
@@ -677,6 +710,11 @@ export class StructureView extends BasesView {
 		this.refreshToolbarI18n(loc);
 		this.toolbarOrderIndicatorEl?.toggleClass("is-hidden", !this.nextProperty);
 		this.filterQuery = this.searchInputEl?.value ?? "";
+		if (this.inlineEditInput && this.inlineEdit) {
+			this.inlineEdit.draft = this.inlineEditInput.value;
+		}
+		// Detach before the DOM is rebuilt so the old input's blur does not commit.
+		this.inlineEditInput = null;
 		this.columnModel = splitVisibleProperties(
 			this.getVisiblePropertyIds(),
 			this.getTreePropertyFromConfig(),
@@ -733,6 +771,9 @@ export class StructureView extends BasesView {
 			this.renderNode(treeMount, root, true, false, activePath, loc);
 		}
 		this.lastPaintedActiveFilePath = activePath;
+		if (this.inlineEdit && !this.inlineEditInput && Date.now() > this.inlineEdit.expiresAt) {
+			this.inlineEdit = null;
+		}
 		this.ensureTreeLayoutObserver();
 		this.scheduleTreeConnectorLayout();
 	}
@@ -1870,37 +1911,11 @@ export class StructureView extends BasesView {
 		}
 
 		const titleEl = treeInner.createDiv({ cls: "bases-structure-title" });
-		const treeLabel = formatTreeLabel(node.entry, this.columnModel.treePropertyId);
-		const linkEl = titleEl.createEl("a", {
-			cls: "internal-link" + (treeLabel.length === 0 ? " is-empty-label" : ""),
-			text: treeLabel.length > 0 ? treeLabel : "\u00A0",
-			/** Native link drags use `app://…` URLs in `text/plain`; row drag uses {@link setNoteDragPlainText}. */
-			attr: {
-				href: node.filePath,
-				draggable: "false",
-				title: node.entry.file.basename,
-			},
-		});
-		linkEl.addEventListener("click", (evt) => {
-			if (evt.shiftKey) {
-				evt.preventDefault();
-				evt.stopPropagation();
-				this.applyShiftRangeSelection(node.branchKey);
-				this.render();
-				return;
-			}
-			evt.preventDefault();
-			void this.app.workspace.openLinkText(node.filePath, "", evt.ctrlKey || evt.metaKey);
-		});
-		linkEl.addEventListener("mouseover", (evt) => {
-			this.app.workspace.trigger("hover-link", {
-				event: evt,
-				source: FILE_MENU_SOURCE,
-				hoverParent: this.app.renderContext,
-				targetEl: linkEl,
-				linktext: node.filePath,
-			});
-		});
+		if (this.inlineEdit?.branchKey === node.branchKey) {
+			this.mountInlineEditor(titleEl, rowEl, node);
+		} else {
+			this.renderTitleLink(titleEl, node);
+		}
 
 		const actions = treeInner.createDiv({ cls: "bases-structure-row-actions" });
 		for (const [kind, icon, labelKey] of [
@@ -1960,6 +1975,159 @@ export class StructureView extends BasesView {
 				locale,
 			);
 		});
+	}
+
+	private renderTitleLink(titleEl: HTMLElement, node: TreeNode): void {
+		const treeLabel = formatTreeLabel(node.entry, this.columnModel.treePropertyId);
+		const linkEl = titleEl.createEl("a", {
+			cls: "internal-link" + (treeLabel.length === 0 ? " is-empty-label" : ""),
+			text: treeLabel.length > 0 ? treeLabel : "\u00A0",
+			/** Native link drags use `app://…` URLs in `text/plain`; row drag uses {@link setNoteDragPlainText}. */
+			attr: {
+				href: node.filePath,
+				draggable: "false",
+				title: node.entry.file.basename,
+			},
+		});
+		linkEl.addEventListener("click", (evt) => {
+			if (evt.shiftKey) {
+				evt.preventDefault();
+				evt.stopPropagation();
+				this.applyShiftRangeSelection(node.branchKey);
+				this.render();
+				return;
+			}
+			evt.preventDefault();
+			void this.app.workspace.openLinkText(node.filePath, "", evt.ctrlKey || evt.metaKey);
+		});
+		linkEl.addEventListener("mouseover", (evt) => {
+			this.app.workspace.trigger("hover-link", {
+				event: evt,
+				source: FILE_MENU_SOURCE,
+				hoverParent: this.app.renderContext,
+				targetEl: linkEl,
+				linktext: node.filePath,
+			});
+		});
+	}
+
+	private getLabelEditTarget() {
+		const raw = this.config?.get("labelEditProperty");
+		const fallback =
+			typeof raw === "string" && raw.trim().length > 0 ? (raw.trim() as BasesPropertyId) : null;
+		return resolveLabelEditTarget(this.columnModel.treePropertyId, fallback);
+	}
+
+	/** Edit a row's tree label in place. `waitMs`: how long to wait for a new note's row to appear. */
+	private startInlineEdit(branchKey: string, waitMs: number): void {
+		this.inlineEdit = { branchKey, draft: null, selectAll: true, expiresAt: Date.now() + waitMs };
+		this.render();
+	}
+
+	/**
+	 * Inline input replacing the title link. Enter/Tab/blur commit, Esc cancels. Commits rename
+	 * the file or set the label's property (see {@link resolveLabelEditTarget}).
+	 */
+	private mountInlineEditor(titleEl: HTMLElement, rowEl: HTMLElement, node: TreeNode): void {
+		const edit = this.inlineEdit!;
+		const file = node.entry.file;
+		const target = this.getLabelEditTarget();
+		rowEl.setAttr("draggable", "false");
+		titleEl.addClass("is-editing");
+		const input = titleEl.createEl("input", {
+			cls: "bases-structure-inline-edit",
+			type: "text",
+			attr: { spellcheck: "false", "aria-label": t(getPluginLocale(), "inlineEditAria") },
+		});
+		input.value = edit.draft ?? initialLabelValue(this.app, file, target);
+		this.inlineEditInput = input;
+
+		const finish = async (commit: boolean) => {
+			if (this.inlineEditInput !== input) return;
+			this.inlineEditInput = null;
+			this.inlineEdit = null;
+			if (commit) {
+				try {
+					const newPath = await commitLabelEdit(this.app, file, target, input.value);
+					if (newPath) this.remapPathInKeys(node.filePath, newPath);
+				} catch (err) {
+					new Notice(err instanceof Error ? err.message : String(err));
+				}
+			}
+			this.containerEl.focus({ preventScroll: true });
+			this.render();
+		};
+
+		input.addEventListener("keydown", (evt) => {
+			evt.stopPropagation();
+			if (evt.isComposing) return;
+			if (evt.key === "Enter" || evt.key === "Tab") {
+				evt.preventDefault();
+				void finish(true);
+			} else if (evt.key === "Escape") {
+				evt.preventDefault();
+				void finish(false);
+			}
+		});
+		input.addEventListener("blur", () => {
+			// Switching to another app keeps the edit open; clicking elsewhere commits.
+			if (!document.hasFocus()) return;
+			void finish(true);
+		});
+		input.addEventListener("mousedown", (evt) => evt.stopPropagation());
+
+		window.requestAnimationFrame(() => {
+			if (this.inlineEditInput !== input) return;
+			input.focus({ preventScroll: false });
+			if (edit.selectAll) {
+				input.select();
+				edit.selectAll = false;
+			} else {
+				input.setSelectionRange(input.value.length, input.value.length);
+			}
+		});
+	}
+
+	/**
+	 * F2 while focus is in the tree edits the selected row's label. Obsidian binds F2 to
+	 * "Rename file" (which would rename the base itself) and runs hotkeys before DOM
+	 * listeners, so the tree pushes its own key scope while it has focus. Obsidian swaps
+	 * the active scope on focus changes, so the scope is re-pushed after each focusin.
+	 */
+	private registerTreeKeyScope(): void {
+		const scope = new Scope(this.app.scope);
+		scope.register([], "F2", () => {
+			const active = document.activeElement;
+			const inEditor =
+				active instanceof HTMLElement &&
+				Boolean(active.closest(".bases-structure-cell, .bases-structure-inline-edit"));
+			const row = this.getActionRow();
+			if (!inEditor && row && !this.inlineEditInput) this.startInlineEdit(row.branchKey, 0);
+			return false;
+		});
+		const sync = () => {
+			window.setTimeout(() => {
+				this.app.keymap.popScope(scope);
+				if (this.containsFocus()) this.app.keymap.pushScope(scope);
+			}, 0);
+		};
+		this.registerDomEvent(this.containerEl, "focusin", sync);
+		this.registerDomEvent(this.containerEl, "focusout", sync);
+		this.register(() => this.app.keymap.popScope(scope));
+	}
+
+	/** After a rename, keep expansion/selection on branch keys that contain the old path. */
+	private remapPathInKeys(oldPath: string, newPath: string): void {
+		const remap = (key: string) =>
+			key
+				.split(">")
+				.map((segment) => (segment === oldPath ? newPath : segment))
+				.join(">");
+		this.expandedBranchKeys = new Set([...this.expandedBranchKeys].map(remap));
+		this.selectedBranchKeys = new Set([...this.selectedBranchKeys].map(remap));
+		if (this.selectionAnchorBranchKey) {
+			this.selectionAnchorBranchKey = remap(this.selectionAnchorBranchKey);
+		}
 	}
 
 	private toggleExpanded(branchKey: string): void {
@@ -2138,8 +2306,8 @@ export class StructureView extends BasesView {
 		const newKey = parentBranchKey ? `${parentBranchKey}>${newFile.path}` : newFile.path;
 		this.selectedBranchKeys = new Set([newKey]);
 		this.selectionAnchorBranchKey = newKey;
-		this.render();
-		this.promptForNewNoteName(newFile, newKey);
+		// Wait for Bases to report the new note before the inline editor can mount on its row.
+		this.startInlineEdit(newKey, 5000);
 	}
 
 	/** Empty note in `folderPath`, with the view's (or automatic) Templater template applied. */
@@ -2160,63 +2328,6 @@ export class StructureView extends BasesView {
 			await waitForAutomaticTemplaterOnFile(this.app, newFile);
 		}
 		return newFile;
-	}
-
-	/**
-	 * When the tree label is a note property (e.g. a title, for UUID-named notes) the prompt
-	 * sets that property; otherwise it renames the file. Focus returns to the tree afterwards
-	 * so Enter/Tab can keep adding notes.
-	 */
-	private promptForNewNoteName(file: TFile, branchKey: string): void {
-		const refocus = () => this.containerEl.focus({ preventScroll: true });
-		const treeProperty = this.getTreePropertyFromConfig();
-		const parsed = treeProperty ? parseBasesPropertyKey(treeProperty) : null;
-		if (parsed && parsed.type === "note") {
-			openSetPropertyModal(this.app, file, parsed.name, this.config.getDisplayName(treeProperty!), refocus);
-			return;
-		}
-		openRenameNoteModal(this.app, file, {
-			onClose: refocus,
-			onRenamed: (newPath) => {
-				const segments = branchKey.split(">");
-				segments[segments.length - 1] = newPath;
-				const renamedKey = segments.join(">");
-				if (this.selectedBranchKeys.has(branchKey)) {
-					this.selectedBranchKeys = new Set([renamedKey]);
-				}
-				if (this.selectionAnchorBranchKey === branchKey) {
-					this.selectionAnchorBranchKey = renamedKey;
-				}
-			},
-		});
-	}
-
-	private async createSubNoteUnder(parentFile: TFile, parentBranchKey: string): Promise<void> {
-		const loc = getPluginLocale();
-		this.relationProperty = this.getRelationPropertyFromConfig();
-		const folderPath = parentFile.parent?.path ?? "";
-		try {
-			const newFile = await this.createNoteWithTemplate(folderPath);
-			await this.app.workspace.getLeaf(false).openFile(newFile);
-
-			const parentLink = this.formatRelationLinkToParent(parentFile.path, newFile);
-			await this.app.fileManager.processFrontMatter(newFile, (fm: Record<string, unknown>) => {
-				fm[this.relationProperty] = [parentLink];
-			});
-			if (this.nextProperty && this.lastLinkedGroups.has(parentFile.path)) {
-				const group = (this.lastSiblingOrder.get(parentFile.path) ?? []).filter(
-					(path) => path !== newFile.path,
-				);
-				const editor = this.createNextLinkEditor();
-				editor.applyOrder([...group, newFile.path], new Set(group));
-				await this.commitNextLinks(editor);
-			}
-			this.expandAncestorsByBranchKey(parentBranchKey);
-			this.render();
-		} catch (err) {
-			const detail = err instanceof Error ? err.message : String(err);
-			new Notice(t(loc, "couldNotCreateSubNote", { detail }), 8000);
-		}
 	}
 
 	private async handleDropOnFile(
@@ -2448,6 +2559,14 @@ export class StructureView extends BasesView {
 				type: "property",
 				default: "",
 				placeholder: t(loc, "viewOptionTreePropertyPlaceholder"),
+			},
+			{
+				key: "labelEditProperty",
+				displayName: t(loc, "viewOptionLabelEditProperty"),
+				type: "property",
+				default: "",
+				placeholder: t(loc, "viewOptionLabelEditPlaceholder"),
+				filter: (prop: BasesPropertyId) => prop.startsWith("note."),
 			},
 			{
 				key: "subNoteTemplate",

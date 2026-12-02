@@ -607,3 +607,15 @@
 	width: 14px;
 	height: 14px;
 }
+
+/* Inline rename / label edit in the tree column */
+.bases-structure-title.is-editing {
+	overflow: visible;
+}
+
+.bases-structure-inline-edit {
+	width: 100%;
+	height: calc(var(--bases-structure-row-height) - 6px);
+	padding: 0 4px;
+	font: inherit;
+}
